@@ -1,6 +1,6 @@
-# Espaço Romero — Agenda Online + Assistente WhatsApp
+# Espaço Romero —  Assistente WhatsApp + Agenda Online
 
-Aplicação web enxuta e de baixo custo para o salão **Espaço Romero** (1 profissional), composta por:
+Aplicação web para o salão **Espaço Romero**, composta por:
 - **Página pública de agendamento** (`/`)
 - **Painel da administradora** (`/admin.html`)
 - **Webhook oficial do WhatsApp (Meta Cloud API)** (`/api/whatsapp/webhook`) integrado ao **Gemini Flash**
