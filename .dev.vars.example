@@ -6,6 +6,8 @@ ADMIN_PASSWORD="troque-por-uma-senha-forte"
 GEMINI_API_KEY="AIza..."
 # Use "gemini-4-hydrogen" (sucessor da linha Flash) ou "gemini-3.5-flash-lite" (menor custo por token)
 GEMINI_MODEL="gemini-4-hydrogen"
+# Cadeia automática de fallback acionada apenas em HTTP 503 (sobrecarga) ou 429 (limite de taxa):
+GEMINI_FALLBACK_MODELS="gemini-3.8-flash,gemini-3.5-flash-lite"
 
 # Meta WhatsApp Cloud API (API Oficial)
 WHATSAPP_VERIFY_TOKEN="espaco-romero-verify-token"

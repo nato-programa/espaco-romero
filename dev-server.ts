@@ -26,6 +26,9 @@ const env: Env = {
   ADMIN_PASSWORD: Deno.env.get("ADMIN_PASSWORD") || "romero123",
   GEMINI_API_KEY: Deno.env.get("GEMINI_API_KEY") || "",
   GEMINI_MODEL: Deno.env.get("GEMINI_MODEL") || "gemini-4-hydrogen",
+  GEMINI_FALLBACK_MODELS:
+    Deno.env.get("GEMINI_FALLBACK_MODELS") ||
+    "gemini-3.8-flash,gemini-3.5-flash-lite",
   WHATSAPP_VERIFY_TOKEN:
     Deno.env.get("WHATSAPP_VERIFY_TOKEN") || "espaco-romero-verify",
   WHATSAPP_ACCESS_TOKEN: Deno.env.get("WHATSAPP_ACCESS_TOKEN") || "",

@@ -345,6 +345,8 @@ export async function handleApiRequest(
           messageId: msg.messageId,
           replied: turn.shouldReply,
           pausedReason: turn.pausedReason ?? null,
+          modelUsed: turn.modelUsed ?? null,
+          usedFallback: turn.usedFallback ?? false,
         });
       }
 
@@ -805,10 +807,31 @@ export async function handleApiRequest(
         return jsonResponse({ configuracoes: atualizado });
       }
 
-      // 4.7 Conversas WhatsApp & botão de pausar/reativar IA por cliente
+      // 4.7 Conversas WhatsApp & botão de pausar/reativar IA por cliente + estatísticas de modelos/fallback
       if (path === "/api/admin/conversas" && method === "GET") {
         const conversas = await repo.listConversasRecentes(40);
-        return jsonResponse({ conversas });
+        const porModelo: Record<string, number> = {};
+        let totalRespostas = 0;
+        let totalFallback = 0;
+
+        for (const c of conversas) {
+          for (const m of c.historico) {
+            if (m.role === "assistant" && m.modelo) {
+              totalRespostas++;
+              if (m.fallback) totalFallback++;
+              porModelo[m.modelo] = (porModelo[m.modelo] ?? 0) + 1;
+            }
+          }
+        }
+
+        return jsonResponse({
+          conversas,
+          estatisticas_modelos: {
+            total_respostas: totalRespostas,
+            total_fallback: totalFallback,
+            por_modelo: porModelo,
+          },
+        });
       }
 
       if (path === "/api/admin/conversas" && method === "PATCH") {
@@ -858,6 +881,8 @@ export async function handleApiRequest(
           replied: turn.shouldReply,
           replyText: turn.replyText ?? null,
           pausedReason: turn.pausedReason ?? null,
+          modelUsed: turn.modelUsed ?? null,
+          usedFallback: turn.usedFallback ?? false,
           conversa,
         });
       }

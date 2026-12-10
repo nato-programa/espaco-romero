@@ -3,6 +3,7 @@ export interface Env {
   ADMIN_PASSWORD?: string;
   GEMINI_API_KEY?: string;
   GEMINI_MODEL?: string;
+  GEMINI_FALLBACK_MODELS?: string;
   WHATSAPP_VERIFY_TOKEN?: string;
   WHATSAPP_ACCESS_TOKEN?: string;
   WHATSAPP_PHONE_NUMBER_ID?: string;
@@ -71,6 +72,8 @@ export interface MensagemHistorico {
   role: "user" | "assistant";
   text: string;
   ts: string;
+  modelo?: string;
+  fallback?: boolean;
 }
 
 export interface ConversaWhatsapp {

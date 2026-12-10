@@ -1,3 +1,4 @@
+import { processIncomingWhatsAppTurn } from "../src/assistant.ts";
 import { InMemoryRepository } from "../src/db-memory.ts";
 import { handleApiRequest } from "../src/router.ts";
 import {
@@ -713,6 +714,163 @@ Deno.test("Arquivos estáticos (HTML/CSS/JS) e schema SQL existem e contêm tabe
 
   const adminHtml = await readText("./public/admin.html");
   assert(adminHtml.includes("Painel da Administradora"));
+});
+
+Deno.test("Fallback de modelos: aciona apenas em 503/429 (nunca em 400, 401 ou 404) e registra qual modelo respondeu", async () => {
+  const repo = new InMemoryRepository();
+  const env: Env = {
+    ...createTestEnv(),
+    GEMINI_MODEL: "gemini-4-hydrogen",
+    GEMINI_FALLBACK_MODELS: "gemini-3.8-flash,gemini-3.5-flash-lite",
+  };
+
+  // 1. Em 503 no modelo primário: faz 1 retry no primário, cai para gemini-3.8-flash e registra modelo + fallback=true
+  const chamadas503: string[] = [];
+  const res503 = await processIncomingWhatsAppTurn({
+    env,
+    repo,
+    telefone: "5511977770001",
+    clienteNome: "Paula",
+    userText: "oi, tudo bem?",
+    nowMs: FIXED_NOW_MS,
+    sleepMs: async () => {},
+    fetchImpl: async (input) => {
+      const url = String(input);
+      const match = url.match(/models\/([^:]+):generateContent/);
+      const model = match ? match[1] : "unknown";
+      chamadas503.push(model);
+
+      if (model === "gemini-4-hydrogen") {
+        return new Response(
+          JSON.stringify({ error: { code: 503, message: "Model overloaded" } }),
+          { status: 503 }
+        );
+      }
+
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                role: "model",
+                parts: [{ text: "Oi! Como posso te ajudar hoje?" }],
+              },
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    },
+  });
+
+  assertEquals(chamadas503, [
+    "gemini-4-hydrogen",
+    "gemini-4-hydrogen", // 1 retry rápido em 503
+    "gemini-3.8-flash",
+  ]);
+  assertEquals(res503.modelUsed, "gemini-3.8-flash");
+  assertEquals(res503.usedFallback, true);
+
+  // Verifica se ficou gravado no histórico da conversa no banco
+  const convPaula = await repo.getOrCreateConversa("5511977770001");
+  const ultimaIa = convPaula.historico[convPaula.historico.length - 1];
+  assertEquals(ultimaIa.modelo, "gemini-3.8-flash");
+  assertEquals(ultimaIa.fallback, true);
+
+  // 2. Em 429 (rate limit): cai direto sem retry inútil; se 3.8-flash também der 429, cai pro 3.5-flash-lite
+  const chamadas429: string[] = [];
+  const res429 = await processIncomingWhatsAppTurn({
+    env,
+    repo,
+    telefone: "5511977770002",
+    clienteNome: "Renata",
+    userText: "oi!",
+    nowMs: FIXED_NOW_MS,
+    sleepMs: async () => {},
+    fetchImpl: async (input) => {
+      const match = String(input).match(/models\/([^:]+):generateContent/);
+      const model = match ? match[1] : "unknown";
+      chamadas429.push(model);
+
+      if (model === "gemini-4-hydrogen" || model === "gemini-3.8-flash") {
+        return new Response(
+          JSON.stringify({ error: { code: 429, message: "Quota exceeded" } }),
+          { status: 429 }
+        );
+      }
+
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                role: "model",
+                parts: [{ text: "Oi, Renata! Tudo ótimo por aqui." }],
+              },
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    },
+  });
+
+  assertEquals(chamadas429, [
+    "gemini-4-hydrogen",
+    "gemini-3.8-flash",
+    "gemini-3.5-flash-lite",
+  ]);
+  assertEquals(res429.modelUsed, "gemini-3.5-flash-lite");
+  assertEquals(res429.usedFallback, true);
+
+  // Verifica estatísticas consolidadas retornadas ao painel admin
+  const statsRes = await handleApiRequest(
+    new Request("https://espaco-romero.pages.dev/api/admin/conversas", {
+      headers: { "X-Admin-Password": env.ADMIN_PASSWORD! },
+    }),
+    { env, repo, nowMs: () => FIXED_NOW_MS }
+  );
+  const statsJson = await statsRes.json();
+  assertEquals(statsJson.estatisticas_modelos.total_respostas, 2);
+  assertEquals(statsJson.estatisticas_modelos.total_fallback, 2);
+  assertEquals(statsJson.estatisticas_modelos.por_modelo["gemini-3.8-flash"], 1);
+  assertEquals(statsJson.estatisticas_modelos.por_modelo["gemini-3.5-flash-lite"], 1);
+
+  // 3. Em 400, 401 e 404: NÃO pode fazer retry nem trocar para modelo de fallback!
+  for (const fatalStatus of [400, 401, 404]) {
+    const chamadasFatais: string[] = [];
+    let erroCapturado = false;
+
+    try {
+      await processIncomingWhatsAppTurn({
+        env,
+        repo,
+        telefone: `5511977770${fatalStatus}`,
+        clienteNome: "Teste Erro",
+        userText: "teste",
+        nowMs: FIXED_NOW_MS,
+        sleepMs: async () => {},
+        fetchImpl: async (input) => {
+          const match = String(input).match(/models\/([^:]+):generateContent/);
+          chamadasFatais.push(match ? match[1] : "unknown");
+          return new Response(`Config error ${fatalStatus}`, { status: fatalStatus });
+        },
+      });
+    } catch (err) {
+      erroCapturado = true;
+      assert(
+        String(err).includes(String(fatalStatus)),
+        `Erro deveria mencionar status ${fatalStatus}`
+      );
+    }
+
+    assert(erroCapturado, `Status ${fatalStatus} deveria lançar erro imediatamente`);
+    assertEquals(
+      chamadasFatais,
+      ["gemini-4-hydrogen"],
+      `Status ${fatalStatus} não deve tentar retry nem fallback`
+    );
+  }
 });
 
 

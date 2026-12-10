@@ -886,9 +886,23 @@ document.getElementById("form-simulador").addEventListener("submit", async (e) =
 
     const aBubble = document.createElement("div");
     aBubble.className = "chat-bubble assistant";
-    aBubble.textContent = res.replied
+    const textDiv = document.createElement("div");
+    textDiv.textContent = res.replied
       ? res.replyText
       : `[Silenciosa: ${res.pausedReason || "IA pausada"}]`;
+    aBubble.appendChild(textDiv);
+
+    if (res.modelUsed) {
+      const metaDiv = document.createElement("div");
+      metaDiv.style.fontSize = "0.73rem";
+      metaDiv.style.opacity = "0.85";
+      metaDiv.style.marginTop = "4px";
+      metaDiv.textContent = res.usedFallback
+        ? `Modelo: ${res.modelUsed} (fallback)`
+        : `Modelo: ${res.modelUsed}`;
+      aBubble.appendChild(metaDiv);
+    }
+
     chatLog.appendChild(aBubble);
     chatLog.scrollTop = chatLog.scrollHeight;
 
@@ -907,6 +921,19 @@ async function loadConversas() {
     const container = document.getElementById("conversas-list");
     container.innerHTML = "";
     const lista = data.conversas || [];
+    const stats = data.estatisticas_modelos;
+
+    if (stats && stats.total_respostas > 0) {
+      const statsBox = document.createElement("div");
+      statsBox.className = "summary-box";
+      statsBox.style.fontSize = "0.83rem";
+      statsBox.style.marginBottom = "10px";
+      const modelosResumo = Object.entries(stats.por_modelo || {})
+        .map(([mod, qtd]) => `${mod}: ${qtd}`)
+        .join(" • ");
+      statsBox.textContent = `Uso de modelos (${stats.total_respostas} respostas recentes, ${stats.total_fallback} em fallback): ${modelosResumo}`;
+      container.appendChild(statsBox);
+    }
 
     if (lista.length === 0) {
       const empty = document.createElement("div");
@@ -934,6 +961,21 @@ async function loadConversas() {
         sub.style.color = "var(--text-muted)";
         sub.textContent = `Última (${lastMsg.role === "user" ? "Cliente" : "IA"}): ${lastMsg.text}`;
         left.appendChild(sub);
+      }
+
+      const lastAiMsg = [...(c.historico || [])]
+        .reverse()
+        .find((m) => m.role === "assistant" && m.modelo);
+      if (lastAiMsg) {
+        const modelBadge = document.createElement("span");
+        modelBadge.className = lastAiMsg.fallback
+          ? "badge badge-warning"
+          : "badge badge-confirmado";
+        modelBadge.style.marginTop = "5px";
+        modelBadge.textContent = lastAiMsg.fallback
+          ? `Fallback: ${lastAiMsg.modelo}`
+          : `Modelo: ${lastAiMsg.modelo}`;
+        left.appendChild(modelBadge);
       }
 
       const btn = document.createElement("button");

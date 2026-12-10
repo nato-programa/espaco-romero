@@ -696,12 +696,91 @@ export interface ProcessMessageOptions {
   unsupportedMedia?: boolean;
   nowMs?: number;
   fetchImpl?: typeof fetch;
+  sleepMs?: (ms: number) => Promise<void>;
 }
 
 export interface ProcessMessageResult {
   shouldReply: boolean;
   replyText?: string;
   pausedReason?: string;
+  modelUsed?: string;
+  usedFallback?: boolean;
+}
+
+const DEFAULT_FALLBACK_MODELS = ["gemini-3.8-flash", "gemini-3.5-flash-lite"];
+const FALLBACK_HTTP_STATUSES = new Set([429, 503]);
+
+function buildModelChain(env: Env): string[] {
+  const primary = (env.GEMINI_MODEL || "gemini-4-hydrogen").trim();
+  const fallbacks = (
+    env.GEMINI_FALLBACK_MODELS ?? DEFAULT_FALLBACK_MODELS.join(",")
+  )
+    .split(",")
+    .map((m) => m.trim())
+    .filter(Boolean);
+  return Array.from(new Set([primary, ...fallbacks]));
+}
+
+function buildGenerationConfigForModel(modelName: string): Record<string, unknown> {
+  const isGemini4 = modelName.startsWith("gemini-4-");
+  const supportsThinkingLevel = isGemini4 || modelName.startsWith("gemini-3");
+
+  const generationConfig: Record<string, unknown> = {
+    maxOutputTokens: 2048,
+  };
+  if (!isGemini4) {
+    generationConfig.temperature = 0.2;
+  }
+  if (supportsThinkingLevel) {
+    generationConfig.thinkingConfig = {
+      thinkingLevel: "low",
+    };
+  }
+  return generationConfig;
+}
+
+/**
+ * Se precisar trocar de modelo no meio de um turno após uma ferramenta já ter rodado,
+ * converte os turnos intermediários de functionCall/functionResponse em contexto textual
+ * para não enviar `thoughtSignature` incompatível entre modelos diferentes nem reexecutar escrita.
+ */
+function adaptContentsForCrossModelSwitch(contents: GeminiContent[]): GeminiContent[] {
+  return contents.map((item) => {
+    const hasFnCall = item.parts.some((p) => p.functionCall !== undefined);
+    const hasFnResp = item.parts.some((p) => p.functionResponse !== undefined);
+
+    if (hasFnCall) {
+      const summary = item.parts
+        .filter((p) => p.functionCall !== undefined)
+        .map(
+          (p) =>
+            `[Ferramenta acionada: ${p.functionCall!.name}(${JSON.stringify(
+              p.functionCall!.args ?? {}
+            )})]`
+        )
+        .join("\n");
+      return { role: "model", parts: [{ text: summary }] };
+    }
+
+    if (hasFnResp) {
+      const summary = item.parts
+        .filter((p) => p.functionResponse !== undefined)
+        .map(
+          (p) =>
+            `[Resultado real do banco para ${p.functionResponse!.name}]: ${JSON.stringify(
+              p.functionResponse!.response
+            )}`
+        )
+        .join("\n");
+      return { role: "user", parts: [{ text: summary }] };
+    }
+
+    return item;
+  });
+}
+
+function defaultSleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 /**
@@ -720,6 +799,7 @@ export async function processIncomingWhatsAppTurn(
     unsupportedMedia = false,
     nowMs = Date.now(),
     fetchImpl = fetch,
+    sleepMs = defaultSleepMs,
   } = opts;
 
   const [config, conversa, agendamentosCliente] = await Promise.all([
@@ -792,56 +872,106 @@ export async function processIncomingWhatsAppTurn(
     parts: [{ text: userText }],
   });
 
-  const model = env.GEMINI_MODEL || "gemini-4-hydrogen";
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
-  const isGemini4 = model.startsWith("gemini-4-");
-  const supportsThinkingLevel =
-    isGemini4 || model.startsWith("gemini-3");
-
-  const generationConfig: Record<string, unknown> = {
-    maxOutputTokens: 2048,
-  };
-  if (!isGemini4) {
-    generationConfig.temperature = 0.2;
-  }
-  if (supportsThinkingLevel) {
-    generationConfig.thinkingConfig = {
-      thinkingLevel: "low",
-    };
-  }
+  const modelChain = buildModelChain(env);
+  const primaryModel = modelChain[0];
+  let activeModelIdx = 0;
+  let modelThatProducedToolCalls: string | null = null;
+  let lastModelUsed = primaryModel;
 
   let finalReply = "";
   const maxToolIterations = 5;
 
   for (let step = 0; step < maxToolIterations; step++) {
-    const resp = await fetchImpl(endpoint, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-goog-api-key": env.GEMINI_API_KEY,
-      },
-      body: JSON.stringify({
-        systemInstruction: {
-          parts: [{ text: systemInstruction }],
-        },
-        contents,
-        tools: GEMINI_TOOLS_DECLARATION,
-        generationConfig,
-      }),
-    });
-
-    if (!resp.ok) {
-      const errText = await resp.text();
-      throw new Error(`Erro na API Gemini (${resp.status}): ${errText}`);
-    }
-
-    const data = (await resp.json()) as {
+    let stepData: {
       candidates?: Array<{
         content?: { role?: string; parts?: GeminiPart[] };
       }>;
-    };
+    } | null = null;
+    let lastTransientError = "";
 
-    const candidateParts = data.candidates?.[0]?.content?.parts ?? [];
+    for (let mIdx = activeModelIdx; mIdx < modelChain.length; mIdx++) {
+      const candidateModel = modelChain[mIdx];
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${candidateModel}:generateContent`;
+      const generationConfig = buildGenerationConfigForModel(candidateModel);
+
+      const switchedAfterToolCall =
+        modelThatProducedToolCalls !== null &&
+        modelThatProducedToolCalls !== candidateModel;
+      const effectiveContents = switchedAfterToolCall
+        ? adaptContentsForCrossModelSwitch(contents)
+        : contents;
+
+      // No erro 503 faz 1 retry curto com jitter antes de cair para o próximo modelo; no 429 cai direto
+      const maxAttemptsForModel = 2;
+      let succeededOnThisModel = false;
+
+      for (let attempt = 0; attempt < maxAttemptsForModel; attempt++) {
+        const resp = await fetchImpl(endpoint, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": env.GEMINI_API_KEY,
+          },
+          body: JSON.stringify({
+            systemInstruction: {
+              parts: [{ text: systemInstruction }],
+            },
+            contents: effectiveContents,
+            tools: switchedAfterToolCall ? undefined : GEMINI_TOOLS_DECLARATION,
+            generationConfig,
+          }),
+        });
+
+        if (resp.ok) {
+          stepData = (await resp.json()) as {
+            candidates?: Array<{
+              content?: { role?: string; parts?: GeminiPart[] };
+            }>;
+          };
+          activeModelIdx = mIdx;
+          lastModelUsed = candidateModel;
+          succeededOnThisModel = true;
+          break;
+        }
+
+        const errText = await resp.text();
+
+        // Regra dura: 400, 401, 403, 404 etc. são erros de configuração/requisição -> falha na hora sem fallback!
+        if (!FALLBACK_HTTP_STATUSES.has(resp.status)) {
+          throw new Error(
+            `Erro na API Gemini [${candidateModel}] (${resp.status}): ${errText}`
+          );
+        }
+
+        lastTransientError = `[${candidateModel} -> HTTP ${resp.status}] ${errText}`;
+        console.warn(
+          `[Gemini Retry/Fallback] modelo=${candidateModel} status=${resp.status} tentativa=${
+            attempt + 1
+          } telefone=${telefone}`
+        );
+
+        // Retry rápido apenas em 503 (sobrecarga momentânea); em 429 (cota/rate limit) já avança para o fallback
+        if (resp.status === 503 && attempt === 0) {
+          const delay = 900 + Math.floor(Math.random() * 350);
+          await sleepMs(delay);
+          continue;
+        }
+
+        break;
+      }
+
+      if (succeededOnThisModel) {
+        break;
+      }
+    }
+
+    if (!stepData) {
+      throw new Error(
+        `Todos os modelos Gemini estão temporariamente indisponíveis (503/429): ${lastTransientError}`
+      );
+    }
+
+    const candidateParts = stepData.candidates?.[0]?.content?.parts ?? [];
     if (candidateParts.length === 0) {
       break;
     }
@@ -856,7 +986,8 @@ export async function processIncomingWhatsAppTurn(
       break;
     }
 
-    // Preserva os parts exatos retornados pelo modelo (incluindo thoughtSignature do Gemini 2.5+)
+    // Preserva os parts exatos retornados pelo modelo (incluindo thoughtSignature)
+    modelThatProducedToolCalls = lastModelUsed;
     contents.push({
       role: "model",
       parts: candidateParts,
@@ -888,6 +1019,11 @@ export async function processIncomingWhatsAppTurn(
     });
   }
 
+  const usedFallback = lastModelUsed !== primaryModel;
+  console.log(
+    `[Gemini] respondido modelo=${lastModelUsed} primario=${primaryModel} fallback=${usedFallback} telefone=${telefone}`
+  );
+
   if (!finalReply) {
     // Fallback seguro: transfere para a dona em vez de inventar resposta
     await repo.setIaAtivaTelefone(
@@ -906,10 +1042,14 @@ export async function processIncomingWhatsAppTurn(
     role: "assistant",
     text: finalReply,
     ts: new Date(nowMs).toISOString(),
+    modelo: lastModelUsed,
+    fallback: usedFallback,
   });
 
   return {
     shouldReply: true,
     replyText: finalReply,
+    modelUsed: lastModelUsed,
+    usedFallback,
   };
 }
