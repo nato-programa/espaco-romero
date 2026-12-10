@@ -4,7 +4,8 @@ pages_build_output_dir = "public"
 
 [vars]
 TZ_SALAO = "America/Sao_Paulo"
-GEMINI_MODEL = "gemini-2.5-flash"
+# Modelos atuais recomendados para WhatsApp: "gemini-4-hydrogen" (sucessor Flash) ou "gemini-3.5-flash-lite" (ultra econômico)
+GEMINI_MODEL = "gemini-4-hydrogen"
 WHATSAPP_GRAPH_VERSION = "v21.0"
 WHATSAPP_REMINDER_TEMPLATE_NAME = "lembrete_agendamento"
 WHATSAPP_REMINDER_TEMPLATE_LANG = "pt_BR"

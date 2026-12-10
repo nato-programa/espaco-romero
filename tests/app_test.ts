@@ -32,7 +32,7 @@ function createTestEnv(): Env {
     DATABASE_URL: "postgresql://mock",
     ADMIN_PASSWORD: "admin-secret-romero",
     GEMINI_API_KEY: "test-gemini-key",
-    GEMINI_MODEL: "gemini-2.5-flash",
+    GEMINI_MODEL: "gemini-4-hydrogen",
     WHATSAPP_VERIFY_TOKEN: "romero-verify-token-123",
     WHATSAPP_ACCESS_TOKEN: "meta-access-token-xyz",
     WHATSAPP_PHONE_NUMBER_ID: "9988776655",

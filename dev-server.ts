@@ -25,7 +25,7 @@ const env: Env = {
   DATABASE_URL: Deno.env.get("DATABASE_URL") || "",
   ADMIN_PASSWORD: Deno.env.get("ADMIN_PASSWORD") || "romero123",
   GEMINI_API_KEY: Deno.env.get("GEMINI_API_KEY") || "",
-  GEMINI_MODEL: Deno.env.get("GEMINI_MODEL") || "gemini-2.5-flash",
+  GEMINI_MODEL: Deno.env.get("GEMINI_MODEL") || "gemini-4-hydrogen",
   WHATSAPP_VERIFY_TOKEN:
     Deno.env.get("WHATSAPP_VERIFY_TOKEN") || "espaco-romero-verify",
   WHATSAPP_ACCESS_TOKEN: Deno.env.get("WHATSAPP_ACCESS_TOKEN") || "",

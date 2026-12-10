@@ -676,6 +676,7 @@ async function executeAssistantTool(
 
 interface GeminiPart {
   text?: string;
+  thought?: boolean;
   functionCall?: { name: string; args?: Record<string, unknown> };
   functionResponse?: { name: string; response: Record<string, unknown> };
   thoughtSignature?: string;
@@ -791,8 +792,23 @@ export async function processIncomingWhatsAppTurn(
     parts: [{ text: userText }],
   });
 
-  const model = env.GEMINI_MODEL || "gemini-2.5-flash";
+  const model = env.GEMINI_MODEL || "gemini-4-hydrogen";
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+  const isGemini4 = model.startsWith("gemini-4-");
+  const supportsThinkingLevel =
+    isGemini4 || model.startsWith("gemini-3");
+
+  const generationConfig: Record<string, unknown> = {
+    maxOutputTokens: 2048,
+  };
+  if (!isGemini4) {
+    generationConfig.temperature = 0.2;
+  }
+  if (supportsThinkingLevel) {
+    generationConfig.thinkingConfig = {
+      thinkingLevel: "low",
+    };
+  }
 
   let finalReply = "";
   const maxToolIterations = 5;
@@ -810,10 +826,7 @@ export async function processIncomingWhatsAppTurn(
         },
         contents,
         tools: GEMINI_TOOLS_DECLARATION,
-        generationConfig: {
-          temperature: 0.2,
-          maxOutputTokens: 450,
-        },
+        generationConfig,
       }),
     });
 
@@ -836,6 +849,7 @@ export async function processIncomingWhatsAppTurn(
     const functionCalls = candidateParts.filter((p) => p.functionCall !== undefined);
     if (functionCalls.length === 0) {
       finalReply = candidateParts
+        .filter((p) => !p.thought)
         .map((p) => p.text ?? "")
         .join("")
         .trim();
