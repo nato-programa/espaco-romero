@@ -1,0 +1,718 @@
+import { InMemoryRepository } from "../src/db-memory.ts";
+import { handleApiRequest } from "../src/router.ts";
+import {
+  computeAvailableSlotsForDate,
+  findNearestAvailableSlots,
+  saoPauloLocalToIso,
+  saoPauloLocalToMs,
+} from "../src/scheduling.ts";
+import { Env } from "../src/types.ts";
+
+declare const Deno: {
+  test(name: string, fn: () => Promise<void> | void): void;
+};
+
+function assert(cond: unknown, msg = "Assertion failed"): asserts cond {
+  if (!cond) throw new Error(msg);
+}
+
+function assertEquals<T>(actual: T, expected: T, msg = ""): void {
+  const a = JSON.stringify(actual);
+  const e = JSON.stringify(expected);
+  if (a !== e) {
+    throw new Error(`${msg ? msg + " — " : ""}Expected ${e}, got ${a}`);
+  }
+}
+
+// Quarta-feira, 09/12/2026 às 10:00 em São Paulo
+const FIXED_NOW_MS = saoPauloLocalToMs("2026-12-09", "10:00");
+
+function createTestEnv(): Env {
+  return {
+    DATABASE_URL: "postgresql://mock",
+    ADMIN_PASSWORD: "admin-secret-romero",
+    GEMINI_API_KEY: "test-gemini-key",
+    GEMINI_MODEL: "gemini-2.5-flash",
+    WHATSAPP_VERIFY_TOKEN: "romero-verify-token-123",
+    WHATSAPP_ACCESS_TOKEN: "meta-access-token-xyz",
+    WHATSAPP_PHONE_NUMBER_ID: "9988776655",
+    WHATSAPP_WABA_ID: "1122334455",
+    WHATSAPP_REMINDER_TEMPLATE_NAME: "lembrete_agendamento",
+    WHATSAPP_REMINDER_TEMPLATE_LANG: "pt_BR",
+    WHATSAPP_REMINDER_MODE: "template",
+    CRON_SECRET: "cron-secret-xyz",
+  };
+}
+
+Deno.test("Catálogo inicial contém os 7 serviços do Espaço Romero com preços e durações corretos", async () => {
+  const repo = new InMemoryRepository();
+  const servicos = await repo.listServicos(true);
+  assertEquals(servicos.length, 7);
+
+  const alongamento = servicos.find((s) => s.nome === "Alongamento")!;
+  assertEquals(alongamento.preco_centavos, 17000);
+  assertEquals(alongamento.duracao_minutos, 150);
+
+  const manutencao = servicos.find((s) => s.nome === "Manutenção de alongamento")!;
+  assertEquals(manutencao.preco_centavos, 11000);
+  assertEquals(manutencao.confirmar_duracao, true);
+
+  const maoSimples = servicos.find((s) => s.nome === "Manicure mão simples")!;
+  assertEquals(maoSimples.preco_centavos, 3500);
+  assertEquals(maoSimples.duracao_minutos, 90);
+});
+
+Deno.test("Disponibilidade: só mostra horário se o serviço INTEIRO couber antes de almoço, bloqueio, agendamento ou fechamento", async () => {
+  const repo = new InMemoryRepository();
+  const config = await repo.getConfiguracoes(); // 09:00-19:00, almoço 12:00-13:00, Ter..Sáb
+
+  // Terça-feira 15/12/2026: cria agendamento das 13:00 às 14:30 e bloqueio das 17:00 às 18:00
+  await repo.createAgendamento({
+    cliente_nome: "Ana",
+    cliente_telefone: "5511988887777",
+    servico_id: 3, // Blindagem 90 min
+    inicio: saoPauloLocalToIso("2026-12-15", "13:00"),
+    fim: saoPauloLocalToIso("2026-12-15", "14:30"),
+    origem: "site",
+  });
+
+  await repo.createBloqueio({
+    inicio: saoPauloLocalToIso("2026-12-15", "17:00"),
+    fim: saoPauloLocalToIso("2026-12-15", "18:00"),
+    motivo: "compromisso",
+  });
+
+  const ags = await repo.listAgendamentosRange(
+    saoPauloLocalToIso("2026-12-15", "00:00"),
+    saoPauloLocalToIso("2026-12-16", "00:00")
+  );
+  const bls = await repo.listBloqueiosRange(
+    saoPauloLocalToIso("2026-12-15", "00:00"),
+    saoPauloLocalToIso("2026-12-16", "00:00")
+  );
+
+  // Alongamento = 150 min (2h30):
+  // Manhã (09:00 às 12:00): cabe 09:00 (termina 11:30) e 09:30 (termina 12:00). 10:00 NÃO cabe (terminaria 12:30 no almoço)!
+  // Tarde (livre entre 14:30 e 17:00 = 2h30 exatas): cabe APENAS 14:30 (termina 17:00). 15:00 bate no bloqueio 17:00, e 18:00 bate no fechamento 19:00!
+  const slotsAlongamento = computeAvailableSlotsForDate({
+    dateStr: "2026-12-15",
+    duracaoMinutos: 150,
+    config,
+    agendamentos: ags,
+    bloqueios: bls,
+    nowMs: FIXED_NOW_MS,
+  });
+
+  assertEquals(
+    slotsAlongamento.map((s) => s.horario),
+    ["09:00", "09:30", "14:30"]
+  );
+
+  // Domingo 13/12/2026 (salão fechado): 0 horários
+  const slotsDomingo = computeAvailableSlotsForDate({
+    dateStr: "2026-12-13",
+    duracaoMinutos: 90,
+    config,
+    agendamentos: [],
+    bloqueios: [],
+    nowMs: FIXED_NOW_MS,
+  });
+  assertEquals(slotsDomingo.length, 0);
+});
+
+Deno.test("Sugestão de alternativas: encontra os 2 horários livres mais próximos quando horário está ocupado", async () => {
+  const repo = new InMemoryRepository();
+  const config = await repo.getConfiguracoes();
+
+  // Ocupa manhã inteira (09:00-12:00) e início da tarde (13:00-16:00) de terça 15/12
+  await repo.createBloqueio({
+    inicio: saoPauloLocalToIso("2026-12-15", "09:00"),
+    fim: saoPauloLocalToIso("2026-12-15", "12:00"),
+    motivo: "compromisso",
+  });
+  await repo.createAgendamento({
+    cliente_nome: "Carla",
+    cliente_telefone: "5511977776666",
+    servico_id: 1,
+    inicio: saoPauloLocalToIso("2026-12-15", "13:00"),
+    fim: saoPauloLocalToIso("2026-12-15", "16:00"),
+    origem: "site",
+  });
+
+  const ags = await repo.listAgendamentosRange(
+    saoPauloLocalToIso("2026-12-15", "00:00"),
+    saoPauloLocalToIso("2026-12-20", "00:00")
+  );
+  const bls = await repo.listBloqueiosRange(
+    saoPauloLocalToIso("2026-12-15", "00:00"),
+    saoPauloLocalToIso("2026-12-20", "00:00")
+  );
+
+  // Cliente pede Alongamento (150 min) terça 15/12 às 14:00 -> na terça só resta 16:00 (16:00-18:30) e 16:30 (16:30-19:00)
+  // Se ocuparmos 16:30-19:00 com um bloqueio rápido às 18:30, sobra 16:00 na terça e quarta 16/12 às 14:00!
+  await repo.createBloqueio({
+    inicio: saoPauloLocalToIso("2026-12-15", "18:30"),
+    fim: saoPauloLocalToIso("2026-12-15", "19:00"),
+    motivo: "saída mais cedo",
+  });
+  const blsAtualizados = await repo.listBloqueiosRange(
+    saoPauloLocalToIso("2026-12-15", "00:00"),
+    saoPauloLocalToIso("2026-12-20", "00:00")
+  );
+
+  const alternativas = findNearestAvailableSlots({
+    requestedDate: "2026-12-15",
+    requestedTime: "14:00",
+    duracaoMinutos: 150,
+    config,
+    agendamentos: ags,
+    bloqueios: blsAtualizados,
+    nowMs: FIXED_NOW_MS,
+    count: 2,
+  });
+
+  assertEquals(alternativas.length, 2);
+  assertEquals(alternativas[0].data, "2026-12-15");
+  assertEquals(alternativas[0].horario, "16:00");
+  assertEquals(alternativas[1].data, "2026-12-16");
+  assertEquals(alternativas[1].horario, "14:00");
+});
+
+Deno.test("API Pública e Painel Admin: agendamento no site, proteção contra conflito e edição pela dona", async () => {
+  const repo = new InMemoryRepository();
+  const env = createTestEnv();
+
+  // 1. Cria agendamento via página pública
+  const createRes = await handleApiRequest(
+    new Request("https://espaco-romero.pages.dev/api/public/agendamentos", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        servico_id: 1, // Alongamento 150 min
+        data: "2026-12-16",
+        horario: "14:00",
+        cliente_nome: "Juliana Costa",
+        cliente_telefone: "(11) 99123-4567",
+      }),
+    }),
+    { env, repo, nowMs: () => FIXED_NOW_MS }
+  );
+  assertEquals(createRes.status, 201);
+  const createdJson = await createRes.json();
+  assertEquals(createdJson.confirmacao.servico_nome, "Alongamento");
+  assertEquals(createdJson.confirmacao.preco_formatado, "R$ 170,00");
+  assertEquals(createdJson.confirmacao.horario, "14:00");
+  assertEquals(createdJson.confirmacao.horario_fim, "16:30");
+
+  // 2. Tentar agendar outro serviço às 15:00 no mesmo dia deve falhar com 409 Conflict
+  const conflictRes = await handleApiRequest(
+    new Request("https://espaco-romero.pages.dev/api/public/agendamentos", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        servico_id: 7,
+        data: "2026-12-16",
+        horario: "15:00",
+        cliente_nome: "Outra Cliente",
+        cliente_telefone: "(11) 99888-0000",
+      }),
+    }),
+    { env, repo, nowMs: () => FIXED_NOW_MS }
+  );
+  assertEquals(conflictRes.status, 409);
+
+  // 3. Painel admin sem senha retorna 401
+  const unauthRes = await handleApiRequest(
+    new Request("https://espaco-romero.pages.dev/api/admin/agenda?data=2026-12-16"),
+    { env, repo, nowMs: () => FIXED_NOW_MS }
+  );
+  assertEquals(unauthRes.status, 401);
+
+  // 4. Dona edita duração da Manutenção de alongamento e move o agendamento da Juliana para 14:30
+  const editSrvRes = await handleApiRequest(
+    new Request("https://espaco-romero.pages.dev/api/admin/servicos/2", {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Admin-Password": env.ADMIN_PASSWORD!,
+      },
+      body: JSON.stringify({ duracao_minutos: 105 }),
+    }),
+    { env, repo, nowMs: () => FIXED_NOW_MS }
+  );
+  assertEquals(editSrvRes.status, 200);
+  const editedSrv = (await editSrvRes.json()).servico;
+  assertEquals(editedSrv.duracao_minutos, 105);
+  assertEquals(editedSrv.confirmar_duracao, false);
+
+  const moveAgRes = await handleApiRequest(
+    new Request(
+      `https://espaco-romero.pages.dev/api/admin/agendamentos/${createdJson.confirmacao.id}`,
+      {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Admin-Password": env.ADMIN_PASSWORD!,
+        },
+        body: JSON.stringify({ horario: "14:30" }),
+      }
+    ),
+    { env, repo, nowMs: () => FIXED_NOW_MS }
+  );
+  assertEquals(moveAgRes.status, 200);
+});
+
+Deno.test("Webhook Meta + Assistente Gemini: validação GET, trava de data ambígua ('terça'), confirmação, pausa de IA e lembrete 1 dia antes", async () => {
+  const repo = new InMemoryRepository();
+  const env = createTestEnv();
+
+  // 1. Verificação GET do Webhook da Meta
+  const challengeOk = await handleApiRequest(
+    new Request(
+      `https://espaco-romero.pages.dev/api/whatsapp/webhook?hub.mode=subscribe&hub.verify_token=${env.WHATSAPP_VERIFY_TOKEN}&hub.challenge=987654`
+    ),
+    { env, repo, nowMs: () => FIXED_NOW_MS }
+  );
+  assertEquals(challengeOk.status, 200);
+  assertEquals(await challengeOk.text(), "987654");
+
+  const challengeBad = await handleApiRequest(
+    new Request(
+      "https://espaco-romero.pages.dev/api/whatsapp/webhook?hub.mode=subscribe&hub.verify_token=errado&hub.challenge=987654"
+    ),
+    { env, repo, nowMs: () => FIXED_NOW_MS }
+  );
+  assertEquals(challengeBad.status, 403);
+
+  // Mock controlado de fetch (Gemini API + Meta Graph API)
+  const sentWhatsAppPayloads: Array<Record<string, unknown>> = [];
+  let geminiScenario: "ambiguous_tuesday" | "confirm_tuesday" | "handoff" =
+    "ambiguous_tuesday";
+  const observedToolResponses: Array<Record<string, unknown>> = [];
+
+  const mockFetch: typeof fetch = async (input, init) => {
+    const urlStr = String(input);
+
+    if (urlStr.includes("graph.facebook.com")) {
+      sentWhatsAppPayloads.push(JSON.parse(String(init?.body ?? "{}")));
+      return new Response(JSON.stringify({ messages: [{ id: "wamid.out.1" }] }), {
+        status: 200,
+      });
+    }
+
+    if (urlStr.includes("generativelanguage.googleapis.com")) {
+      const reqBody = JSON.parse(String(init?.body ?? "{}"));
+      const lastContent = reqBody.contents[reqBody.contents.length - 1];
+      const hasFnResp = lastContent.parts?.some(
+        (p: Record<string, unknown>) => p.functionResponse !== undefined
+      );
+
+      if (!hasFnResp) {
+        if (geminiScenario === "ambiguous_tuesday") {
+          // Simula o modelo tentando criar agendamento direto quando cliente disse apenas "terça"
+          return new Response(
+            JSON.stringify({
+              candidates: [
+                {
+                  content: {
+                    role: "model",
+                    parts: [
+                      {
+                        functionCall: {
+                          name: "criar_agendamento",
+                          args: {
+                            servico_id: 1,
+                            data: "2026-12-15",
+                            horario: "14:00",
+                            cliente_nome: "Beatriz",
+                          },
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+            { status: 200 }
+          );
+        }
+
+        if (geminiScenario === "confirm_tuesday") {
+          return new Response(
+            JSON.stringify({
+              candidates: [
+                {
+                  content: {
+                    role: "model",
+                    parts: [
+                      {
+                        functionCall: {
+                          name: "criar_agendamento",
+                          args: {
+                            servico_id: 1,
+                            data: "2026-12-10", // Amanhã (10/12, quinta) para também testar lembrete de 1 dia antes!
+                            horario: "14:00",
+                            cliente_nome: "Beatriz",
+                          },
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+            { status: 200 }
+          );
+        }
+
+        if (geminiScenario === "handoff") {
+          return new Response(
+            JSON.stringify({
+              candidates: [
+                {
+                  content: {
+                    role: "model",
+                    parts: [
+                      {
+                        functionCall: {
+                          name: "transferir_para_humana",
+                          args: { motivo: "Cliente pediu para falar com a dona" },
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+            { status: 200 }
+          );
+        }
+      } else {
+        const fnResp = lastContent.parts[0].functionResponse.response;
+        observedToolResponses.push(fnResp);
+
+        if (fnResp.requer_confirmacao_data) {
+          return new Response(
+            JSON.stringify({
+              candidates: [
+                {
+                  content: {
+                    role: "model",
+                    parts: [
+                      {
+                        text: "Tenho horário livre! Só pra confirmar: seria nesta próxima terça, dia 15/12, às 14h para Alongamento (R$ 170,00)?",
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+            { status: 200 }
+          );
+        }
+
+        if (fnResp.ia_pausada) {
+          return new Response(
+            JSON.stringify({
+              candidates: [
+                {
+                  content: {
+                    role: "model",
+                    parts: [{ text: "Vou chamar a dona pra te ajudar nisso, tá?" }],
+                  },
+                },
+              ],
+            }),
+            { status: 200 }
+          );
+        }
+
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  role: "model",
+                  parts: [
+                    {
+                      text: "Prontinho! Alongamento marcado quinta (10/12) às 14h (R$ 170,00) ✨ Te mando um lembrete um dia antes.",
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+    }
+
+    throw new Error(`URL inesperada no mockFetch: ${urlStr}`);
+  };
+
+  function buildMetaWebhookPayload(wamid: string, text: string) {
+    return {
+      object: "whatsapp_business_account",
+      entry: [
+        {
+          changes: [
+            {
+              value: {
+                contacts: [{ wa_id: "5511999991111", profile: { name: "Beatriz" } }],
+                messages: [
+                  {
+                    from: "5511999991111",
+                    id: wamid,
+                    timestamp: "1765285200",
+                    type: "text",
+                    text: { body: text },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    };
+  }
+
+  // 2. Cliente manda "quero fazer alongamento terça 14h" -> trava impede gravar sem confirmar qual terça!
+  const resTurn1 = await handleApiRequest(
+    new Request("https://espaco-romero.pages.dev/api/whatsapp/webhook", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(
+        buildMetaWebhookPayload("wamid.1", "quero fazer alongamento terça 14h")
+      ),
+    }),
+    { env, repo, nowMs: () => FIXED_NOW_MS, fetchImpl: mockFetch }
+  );
+  assertEquals(resTurn1.status, 200);
+  assertEquals(observedToolResponses[0].requer_confirmacao_data, true);
+  assertEquals(sentWhatsAppPayloads.length, 1);
+
+  // Deduplicação: reenviar o mesmo wamid.1 não envia segunda mensagem!
+  await handleApiRequest(
+    new Request("https://espaco-romero.pages.dev/api/whatsapp/webhook", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(
+        buildMetaWebhookPayload("wamid.1", "quero fazer alongamento terça 14h")
+      ),
+    }),
+    { env, repo, nowMs: () => FIXED_NOW_MS, fetchImpl: mockFetch }
+  );
+  assertEquals(sentWhatsAppPayloads.length, 1);
+
+  // 3. Cliente agenda com data explícita ("amanhã 14h") -> grava no banco!
+  geminiScenario = "confirm_tuesday";
+  await handleApiRequest(
+    new Request("https://espaco-romero.pages.dev/api/whatsapp/webhook", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(
+        buildMetaWebhookPayload("wamid.2", "melhor amanhã às 14h então")
+      ),
+    }),
+    { env, repo, nowMs: () => FIXED_NOW_MS, fetchImpl: mockFetch }
+  );
+  assertEquals(sentWhatsAppPayloads.length, 2);
+  const ativosCliente = await repo.listAgendamentosAtivosPorTelefone(
+    "5511999991111",
+    new Date(FIXED_NOW_MS).toISOString()
+  );
+  assertEquals(ativosCliente.length, 1);
+  assertEquals(ativosCliente[0].origem, "whatsapp");
+
+  // 4. Disparo do lembrete 1 dia antes (hoje é 09/12, agendamento é 10/12!)
+  const cronRes = await handleApiRequest(
+    new Request("https://espaco-romero.pages.dev/api/cron/lembretes", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${env.CRON_SECRET}` },
+    }),
+    { env, repo, nowMs: () => FIXED_NOW_MS, fetchImpl: mockFetch }
+  );
+  assertEquals(cronRes.status, 200);
+  const cronJson = await cronRes.json();
+  assertEquals(cronJson.enviados, 1);
+  assertEquals(sentWhatsAppPayloads[2].type, "template");
+
+  // Rodar o cron de novo não reenvia lembrete duplicado!
+  const cronRes2 = await handleApiRequest(
+    new Request("https://espaco-romero.pages.dev/api/cron/lembretes", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${env.CRON_SECRET}` },
+    }),
+    { env, repo, nowMs: () => FIXED_NOW_MS, fetchImpl: mockFetch }
+  );
+  assertEquals((await cronRes2.json()).enviados, 0);
+
+  // 5. Cliente pede para falar com a dona -> pausa ia_ativa; próxima mensagem não dispara resposta automática!
+  geminiScenario = "handoff";
+  await handleApiRequest(
+    new Request("https://espaco-romero.pages.dev/api/whatsapp/webhook", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(
+        buildMetaWebhookPayload("wamid.3", "quero falar com a dona")
+      ),
+    }),
+    { env, repo, nowMs: () => FIXED_NOW_MS, fetchImpl: mockFetch }
+  );
+  assertEquals(sentWhatsAppPayloads.length, 4); // enviou frase de transferência
+
+  await handleApiRequest(
+    new Request("https://espaco-romero.pages.dev/api/whatsapp/webhook", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(
+        buildMetaWebhookPayload("wamid.4", "oi dona, está por aí?")
+      ),
+    }),
+    { env, repo, nowMs: () => FIXED_NOW_MS, fetchImpl: mockFetch }
+  );
+  assertEquals(
+    sentWhatsAppPayloads.length,
+    4,
+    "Com ia_ativa = false, a IA não deve responder automaticamente"
+  );
+});
+
+Deno.test("Assistente: consulta de preço, horários livres amanhã, remarcar, cancelar e usar_emoji = nao", async () => {
+  const repo = new InMemoryRepository();
+  const env = createTestEnv();
+
+  // Desativa emojis no painel
+  await repo.updateConfiguracoes({ usar_emoji: "nao" });
+
+  let step: "preco" | "horarios_amanha" | "remarcar" | "cancelar" = "preco";
+  const toolOutputs: Array<Record<string, unknown>> = [];
+
+  // Cria um agendamento prévio para testar remarcação e cancelamento via WhatsApp
+  const agCriado = await repo.createAgendamento({
+    cliente_nome: "Fernanda",
+    cliente_telefone: "5511988882222",
+    servico_id: 1, // Alongamento
+    inicio: saoPauloLocalToIso("2026-12-11", "09:00"),
+    fim: saoPauloLocalToIso("2026-12-11", "11:30"),
+    origem: "whatsapp",
+  });
+
+  const mockFetch: typeof fetch = async (input, init) => {
+    const urlStr = String(input);
+    if (urlStr.includes("generativelanguage.googleapis.com")) {
+      const reqBody = JSON.parse(String(init?.body ?? "{}"));
+      const last = reqBody.contents[reqBody.contents.length - 1];
+      const hasFnResp = last.parts?.some(
+        (p: Record<string, unknown>) => p.functionResponse !== undefined
+      );
+
+      if (!hasFnResp) {
+        if (step === "preco") {
+          return new Response(
+            JSON.stringify({
+              candidates: [{ content: { role: "model", parts: [{ functionCall: { name: "listar_servicos", args: {} } }] } }],
+            }),
+            { status: 200 }
+          );
+        }
+        if (step === "horarios_amanha") {
+          return new Response(
+            JSON.stringify({
+              candidates: [{ content: { role: "model", parts: [{ functionCall: { name: "consultar_disponibilidade", args: { servico_id: 1, data: "2026-12-10" } } }] } }],
+            }),
+            { status: 200 }
+          );
+        }
+        if (step === "remarcar") {
+          return new Response(
+            JSON.stringify({
+              candidates: [{ content: { role: "model", parts: [{ functionCall: { name: "remarcar_agendamento", args: { agendamento_id: agCriado.id, nova_data: "2026-12-11", novo_horario: "14:00" } } }] } }],
+            }),
+            { status: 200 }
+          );
+        }
+        if (step === "cancelar") {
+          return new Response(
+            JSON.stringify({
+              candidates: [{ content: { role: "model", parts: [{ functionCall: { name: "cancelar_agendamento", args: { agendamento_id: agCriado.id } } }] } }],
+            }),
+            { status: 200 }
+          );
+        }
+      } else {
+        toolOutputs.push(last.parts[0].functionResponse.response);
+        return new Response(
+          JSON.stringify({
+            candidates: [{ content: { role: "model", parts: [{ text: "O Alongamento custa R$ 170,00 (2h30) 💅✨" }] } }],
+          }),
+          { status: 200 }
+        );
+      }
+    }
+    return new Response("{}", { status: 200 });
+  };
+
+  async function simular(mensagem: string) {
+    const res = await handleApiRequest(
+      new Request("https://espaco-romero.pages.dev/api/admin/simular-whatsapp", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Admin-Password": env.ADMIN_PASSWORD!,
+        },
+        body: JSON.stringify({
+          telefone: "5511988882222",
+          cliente_nome: "Fernanda",
+          mensagem,
+        }),
+      }),
+      { env, repo, nowMs: () => FIXED_NOW_MS, fetchImpl: mockFetch }
+    );
+    return await res.json();
+  }
+
+  // 1. "quanto custa alongamento?" + validação de remoção de emojis quando usar_emoji = nao
+  const rPreco = await simular("quanto custa alongamento?");
+  assert(!rPreco.replyText.includes("💅"), "Não deve conter emoji quando usar_emoji = nao");
+  assert(!rPreco.replyText.includes("✨"), "Não deve conter emoji quando usar_emoji = nao");
+
+  // 2. "quais horários livres amanhã?"
+  step = "horarios_amanha";
+  await simular("quais horários livres amanhã?");
+  const dispOut = toolOutputs[1];
+  assert(Array.isArray(dispOut.horarios_livres_no_dia) && dispOut.horarios_livres_no_dia.length > 0);
+
+  // 3. Remarcar para dia 11/12 às 14:00
+  step = "remarcar";
+  await simular("remarca pro dia 11/12 às 14h");
+  assertEquals(toolOutputs[2].sucesso, true);
+
+  // 4. Cancelar agendamento
+  step = "cancelar";
+  await simular("preciso cancelar meu agendamento do dia 11/12");
+  assertEquals(toolOutputs[3].sucesso, true);
+  const agFinal = await repo.getAgendamentoById(agCriado.id);
+  assertEquals(agFinal?.status, "cancelado");
+});
+
+Deno.test("Arquivos estáticos (HTML/CSS/JS) e schema SQL existem e contêm tabelas e páginas exigidas", async () => {
+  const readText = async (p: string) =>
+    new TextDecoder().decode(
+      await (Deno as unknown as { readFile(path: string): Promise<Uint8Array> }).readFile(p)
+    );
+
+  const schema = await readText("./sql/schema.sql");
+  assert(schema.includes("CREATE TABLE IF NOT EXISTS catalogo_servicos"));
+  assert(schema.includes("CREATE TABLE IF NOT EXISTS agendamentos"));
+  assert(schema.includes("CREATE TABLE IF NOT EXISTS bloqueios"));
+  assert(schema.includes("CREATE TABLE IF NOT EXISTS configuracoes"));
+
+  const indexHtml = await readText("./public/index.html");
+  assert(indexHtml.includes("Espaço Romero"));
+
+  const adminHtml = await readText("./public/admin.html");
+  assert(adminHtml.includes("Painel da Administradora"));
+});
+
+

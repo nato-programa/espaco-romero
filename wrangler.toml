@@ -1,0 +1,11 @@
+name = "espaco-romero"
+compatibility_date = "2026-01-01"
+pages_build_output_dir = "public"
+
+[vars]
+TZ_SALAO = "America/Sao_Paulo"
+GEMINI_MODEL = "gemini-2.5-flash"
+WHATSAPP_GRAPH_VERSION = "v21.0"
+WHATSAPP_REMINDER_TEMPLATE_NAME = "lembrete_agendamento"
+WHATSAPP_REMINDER_TEMPLATE_LANG = "pt_BR"
+WHATSAPP_REMINDER_MODE = "template"

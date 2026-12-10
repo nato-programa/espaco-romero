@@ -1,0 +1,20 @@
+{
+  "name": "espaco-romero",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Agenda online, painel administrativo e assistente WhatsApp (Meta Cloud API + Gemini Flash) para o Espaço Romero",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler pages dev public",
+    "deploy": "wrangler pages deploy public --project-name espaco-romero",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@neondatabase/serverless": "^1.0.0"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20260101.0",
+    "typescript": "^5.7.0",
+    "wrangler": "^4.0.0"
+  }
+}

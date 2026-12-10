@@ -1,0 +1,24 @@
+# Copie este arquivo para .dev.vars ao rodar localmente com Wrangler (nunca commitar segredos!)
+DATABASE_URL="postgresql://usuario:senha@ep-exemplo.us-east-2.aws.neon.tech/neondb?sslmode=require"
+ADMIN_PASSWORD="troque-por-uma-senha-forte"
+
+# Google Cloud / Gemini API (chave de API, sem usar plano do app)
+GEMINI_API_KEY="AIza..."
+GEMINI_MODEL="gemini-2.5-flash"
+
+# Meta WhatsApp Cloud API (API Oficial)
+WHATSAPP_VERIFY_TOKEN="espaco-romero-verify-token"
+WHATSAPP_ACCESS_TOKEN="EAAG..."
+WHATSAPP_PHONE_NUMBER_ID="123456789012345"
+WHATSAPP_WABA_ID="123456789012345"
+# Opcional mas recomendado em produção para validar assinatura X-Hub-Signature-256 da Meta:
+WHATSAPP_APP_SECRET=""
+
+# Template de utilidade aprovado na Meta para lembrete 1 dia antes
+WHATSAPP_REMINDER_TEMPLATE_NAME="lembrete_agendamento"
+WHATSAPP_REMINDER_TEMPLATE_LANG="pt_BR"
+# Use "template" em produção (exigido fora da janela de 24h) ou "text" apenas durante testes rápidos na janela aberta:
+WHATSAPP_REMINDER_MODE="template"
+
+# Segredo para proteger o endpoint POST /api/cron/lembretes
+CRON_SECRET="segredo-cron-lembretes"

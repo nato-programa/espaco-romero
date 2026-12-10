@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Painel da Administradora — Espaço Romero</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="brand-header compact">
+    <div>
+      <span class="brand-badge">Administração</span>
+      <h1 class="brand-title">Espaço Romero</h1>
+    </div>
+    <div style="display: flex; gap: 10px; align-items: center;">
+      <a href="/" class="btn btn-outline btn-sm" style="background: rgba(255,255,255,0.14); color: #fff; border-color: rgba(255,255,255,0.3);">
+        Ver página pública
+      </a>
+      <button type="button" id="btn-logout" class="btn btn-outline btn-sm hidden" style="background: #fff;">
+        Sair
+      </button>
+    </div>
+  </header>
+
+  <main class="container wide">
+    <div id="toast-banner" class="alert hidden"></div>
+
+    <!-- Tela de Login -->
+    <section id="login-view" class="card" style="max-width: 420px; margin: 36px auto;">
+      <h2 class="section-title" style="margin-bottom: 12px;">Acesso da Administradora</h2>
+      <form id="login-form">
+        <div class="field">
+          <label for="admin-password">Senha do painel</label>
+          <input type="password" id="admin-password" placeholder="Digite sua senha" required />
+        </div>
+        <button type="submit" class="btn btn-primary btn-full">Entrar</button>
+      </form>
+    </section>
+
+    <!-- Conteúdo Autenticado -->
+    <div id="admin-app" class="hidden">
+      <!-- Barra de Status Geral da IA -->
+      <div id="ai-global-bar" class="ai-status-bar active">
+        <div>
+          <strong id="ai-global-title">Assistente IA ativa no WhatsApp</strong>
+          <div id="ai-global-desc" style="font-size: 0.85rem; opacity: 0.9;">
+            Respondendo clientes automaticamente. Pause quando quiser assumir todo o atendimento.
+          </div>
+        </div>
+        <button type="button" id="btn-toggle-global-ai" class="btn btn-warning btn-sm">
+          Pausar IA Geral
+        </button>
+      </div>
+
+      <!-- Alerta de clientes com IA pausada aguardando a dona -->
+      <div id="paused-clients-alert" class="card hidden" style="border-color: #f1d1a3; background: #fffcf6;">
+        <h3 style="font-size: 0.96rem; color: var(--warning); margin-bottom: 8px;">
+          Clientes com IA pausada (atendimento humano ativo):
+        </h3>
+        <div id="paused-clients-list" style="display: flex; flex-direction: column; gap: 8px;"></div>
+      </div>
+
+      <!-- Navegação de Abas -->
+      <nav class="tabs-nav">
+        <button type="button" class="tab-btn active" data-tab="tab-agenda">Agenda</button>
+        <button type="button" class="tab-btn" data-tab="tab-bloqueios">Bloqueios &amp; Horários</button>
+        <button type="button" class="tab-btn" data-tab="tab-servicos">Serviços</button>
+        <button type="button" class="tab-btn" data-tab="tab-assistente">Assistente WhatsApp</button>
+      </nav>
+
+      <!-- ABA 1: AGENDA DO DIA E DA SEMANA -->
+      <section id="tab-agenda" class="tab-panel">
+        <div class="card">
+          <div class="toolbar">
+            <div class="toolbar-group">
+              <button type="button" id="btn-modo-dia" class="btn btn-primary btn-sm">Dia</button>
+              <button type="button" id="btn-modo-semana" class="btn btn-outline btn-sm">Semana</button>
+              <button type="button" id="btn-prev-date" class="btn btn-outline btn-sm">&larr;</button>
+              <input type="date" id="agenda-date" style="width: 155px; padding: 6px 10px;" />
+              <button type="button" id="btn-next-date" class="btn btn-outline btn-sm">&rarr;</button>
+              <button type="button" id="btn-today" class="btn btn-outline btn-sm">Hoje</button>
+            </div>
+            <div class="toolbar-group">
+              <button type="button" id="btn-send-reminders" class="btn btn-outline btn-sm">
+                Enviar lembretes de amanhã
+              </button>
+              <button type="button" id="btn-new-appointment" class="btn btn-primary btn-sm">
+                + Novo agendamento
+              </button>
+            </div>
+          </div>
+
+          <h3 id="agenda-period-label" style="font-size: 1rem; margin-bottom: 12px; color: var(--text-muted);"></h3>
+          <div id="agenda-list"></div>
+        </div>
+      </section>
+
+      <!-- ABA 2: BLOQUEIOS, FOLGA, ALMOÇO E FUNCIONAMENTO -->
+      <section id="tab-bloqueios" class="tab-panel hidden">
+        <div class="form-grid">
+          <div class="card">
+            <h2 class="section-title" style="margin-bottom: 12px;">Bloquear Horário ou Folga</h2>
+            <form id="form-bloqueio">
+              <div class="field">
+                <label for="bl-motivo">Motivo</label>
+                <select id="bl-motivo">
+                  <option value="almoço">Almoço</option>
+                  <option value="folga">Folga</option>
+                  <option value="compromisso">Compromisso</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="bl-detalhe">Observação opcional</label>
+                <input type="text" id="bl-detalhe" placeholder="Ex: Consulta médica" />
+              </div>
+              <div class="field">
+                <label for="bl-data">Data</label>
+                <input type="date" id="bl-data" required />
+              </div>
+              <div class="field" style="flex-direction: row; align-items: center; gap: 8px;">
+                <input type="checkbox" id="bl-dia-inteiro" style="width: auto;" />
+                <label for="bl-dia-inteiro" style="margin: 0;">Bloquear o dia inteiro (folga)</label>
+              </div>
+              <div id="bl-hours-row" class="form-grid">
+                <div class="field">
+                  <label for="bl-inicio">Início</label>
+                  <input type="time" id="bl-inicio" value="14:00" />
+                </div>
+                <div class="field">
+                  <label for="bl-fim">Fim</label>
+                  <input type="time" id="bl-fim" value="16:00" />
+                </div>
+              </div>
+              <button type="submit" class="btn btn-primary">Salvar bloqueio</button>
+            </form>
+
+            <hr style="border: none; border-top: 1px solid var(--border); margin: 18px 0;" />
+            <h3 style="font-size: 0.96rem; margin-bottom: 10px;">Bloqueios cadastrados</h3>
+            <div id="bloqueios-list"></div>
+          </div>
+
+          <div class="card">
+            <h2 class="section-title" style="margin-bottom: 12px;">Horário de Funcionamento e Almoço</h2>
+            <form id="form-funcionamento">
+              <div class="form-grid">
+                <div class="field">
+                  <label for="cfg-inicio">Abertura</label>
+                  <input type="time" id="cfg-inicio" required />
+                </div>
+                <div class="field">
+                  <label for="cfg-fim">Fechamento</label>
+                  <input type="time" id="cfg-fim" required />
+                </div>
+              </div>
+
+              <div class="field">
+                <label>Dias de atendimento</label>
+                <div id="cfg-dias" class="weekdays-checks"></div>
+              </div>
+
+              <hr style="border: none; border-top: 1px solid var(--border); margin: 16px 0;" />
+
+              <div class="field" style="flex-direction: row; align-items: center; gap: 8px;">
+                <input type="checkbox" id="cfg-almoco-ativo" style="width: auto;" />
+                <label for="cfg-almoco-ativo" style="margin: 0;">Reservar horário fixo diário de almoço</label>
+              </div>
+
+              <div class="form-grid">
+                <div class="field">
+                  <label for="cfg-almoco-inicio">Início do almoço</label>
+                  <input type="time" id="cfg-almoco-inicio" />
+                </div>
+                <div class="field">
+                  <label for="cfg-almoco-fim">Fim do almoço</label>
+                  <input type="time" id="cfg-almoco-fim" />
+                </div>
+              </div>
+
+              <button type="submit" class="btn btn-primary">Salvar funcionamento</button>
+            </form>
+          </div>
+        </div>
+      </section>
+
+      <!-- ABA 3: SERVIÇOS -->
+      <section id="tab-servicos" class="tab-panel hidden">
+        <div class="card">
+          <div class="toolbar">
+            <h2 class="section-title">Catálogo de Serviços</h2>
+            <button type="button" id="btn-new-service" class="btn btn-primary btn-sm">
+              + Adicionar serviço
+            </button>
+          </div>
+          <div id="admin-services-list"></div>
+        </div>
+      </section>
+
+      <!-- ABA 4: ASSISTENTE WHATSAPP -->
+      <section id="tab-assistente" class="tab-panel hidden">
+        <div class="form-grid">
+          <div class="card">
+            <h2 class="section-title" style="margin-bottom: 12px;">Personalidade da Assistente</h2>
+            <form id="form-assistente">
+              <div class="field">
+                <label for="cfg-nome-assistente">Nome da assistente</label>
+                <input type="text" id="cfg-nome-assistente" required />
+              </div>
+              <div class="field">
+                <label for="cfg-saudacao">Frase de saudação inicial</label>
+                <textarea id="cfg-saudacao" rows="3" required></textarea>
+              </div>
+              <div class="field">
+                <label for="cfg-tom">Tom de atendimento</label>
+                <input type="text" id="cfg-tom" placeholder="Simpático, acolhedor e objetivo" required />
+              </div>
+              <div class="field">
+                <label for="cfg-emoji">Usar emojis (moderados: 💅✨)?</label>
+                <select id="cfg-emoji">
+                  <option value="sim">Sim (com moderação)</option>
+                  <option value="nao">Não usar emojis</option>
+                </select>
+              </div>
+              <button type="submit" class="btn btn-primary">Salvar personalidade</button>
+            </form>
+          </div>
+
+          <div class="card">
+            <h2 class="section-title" style="margin-bottom: 8px;">Conversas Recentes &amp; Teste Rápido</h2>
+            <p style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 12px;">
+              Teste perguntas antes ou durante a configuração da Meta, ou pause/reative a IA de qualquer cliente.
+            </p>
+
+            <div id="sim-chat-log" class="chat-log">
+              <div class="empty-state" style="padding: 10px;">
+                Envie uma mensagem abaixo (ex: "quanto custa alongamento?") para testar a assistente.
+              </div>
+            </div>
+
+            <form id="form-simulador" style="display: flex; gap: 8px; margin-bottom: 18px;">
+              <input
+                type="text"
+                id="sim-input"
+                placeholder="Ex: quero fazer alongamento terça 14h"
+                required
+              />
+              <button type="submit" id="btn-sim-send" class="btn btn-primary btn-sm">Testar</button>
+            </form>
+
+            <h3 style="font-size: 0.94rem; margin-bottom: 8px;">Conversas no WhatsApp</h3>
+            <div id="conversas-list"></div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <!-- Modal de Criar/Editar Agendamento -->
+  <div id="modal-agendamento" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <h2 id="modal-ag-title" class="section-title" style="margin-bottom: 14px;">Editar Agendamento</h2>
+      <form id="form-modal-agendamento">
+        <input type="hidden" id="ag-id" />
+        <div class="field">
+          <label for="ag-cliente-nome">Nome da cliente</label>
+          <input type="text" id="ag-cliente-nome" required />
+        </div>
+        <div class="field">
+          <label for="ag-cliente-telefone">Telefone / WhatsApp</label>
+          <input type="tel" id="ag-cliente-telefone" required />
+        </div>
+        <div class="field">
+          <label for="ag-servico">Serviço</label>
+          <select id="ag-servico" required></select>
+        </div>
+        <div class="form-grid">
+          <div class="field">
+            <label for="ag-data">Data</label>
+            <input type="date" id="ag-data" required />
+          </div>
+          <div class="field">
+            <label for="ag-horario">Horário</label>
+            <input type="time" id="ag-horario" required />
+          </div>
+        </div>
+        <div class="form-grid" id="ag-edit-only-fields">
+          <div class="field">
+            <label for="ag-status">Status</label>
+            <select id="ag-status">
+              <option value="confirmado">Confirmado</option>
+              <option value="concluido">Concluído</option>
+              <option value="cancelado">Cancelado</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="ag-ia-ativa">Assistente IA para cliente</label>
+            <select id="ag-ia-ativa">
+              <option value="true">Ativa</option>
+              <option value="false">Pausada (assumir humano)</option>
+            </select>
+          </div>
+        </div>
+
+        <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px;">
+          <button type="button" id="btn-close-ag-modal" class="btn btn-outline">Fechar</button>
+          <button type="submit" class="btn btn-primary">Salvar</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal de Criar/Editar Serviço -->
+  <div id="modal-servico" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <h2 id="modal-srv-title" class="section-title" style="margin-bottom: 14px;">Editar Serviço</h2>
+      <form id="form-modal-servico">
+        <input type="hidden" id="srv-id" />
+        <div class="field">
+          <label for="srv-nome">Nome do serviço</label>
+          <input type="text" id="srv-nome" required />
+        </div>
+        <div class="form-grid">
+          <div class="field">
+            <label for="srv-preco">Preço (R$)</label>
+            <input type="number" id="srv-preco" step="0.01" min="0" required />
+          </div>
+          <div class="field">
+            <label for="srv-duracao">Duração (minutos)</label>
+            <input type="number" id="srv-duracao" step="5" min="10" required />
+          </div>
+        </div>
+        <div class="field" style="flex-direction: row; align-items: center; gap: 8px;">
+          <input type="checkbox" id="srv-ativo" checked style="width: auto;" />
+          <label for="srv-ativo" style="margin: 0;">Serviço ativo para agendamento</label>
+        </div>
+        <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px;">
+          <button type="button" id="btn-close-srv-modal" class="btn btn-outline">Fechar</button>
+          <button type="submit" class="btn btn-primary">Salvar serviço</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script type="module" src="/admin.js"></script>
+</body>
+</html>

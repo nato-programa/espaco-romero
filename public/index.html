@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Espaço Romero — Agendamento Online</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="brand-header">
+    <span class="brand-badge">Unhas &amp; Cuidado Especializado</span>
+    <h1 class="brand-title">Espaço Romero</h1>
+    <p class="brand-subtitle">Escolha seu procedimento e agende seu horário online</p>
+  </header>
+
+  <main class="container">
+    <div id="error-banner" class="alert alert-error hidden"></div>
+
+    <!-- Fluxo de agendamento -->
+    <div id="booking-flow">
+      <!-- Passo 1: Serviço -->
+      <section class="card">
+        <div class="section-step">
+          <span class="step-number">1</span>
+          <h2 class="section-title">Escolha o serviço</h2>
+        </div>
+        <div id="services-list" class="services-grid">
+          <div class="empty-state">Carregando serviços...</div>
+        </div>
+      </section>
+
+      <!-- Passo 2: Data e Horário -->
+      <section id="step-datetime" class="card hidden">
+        <div class="section-step">
+          <span class="step-number">2</span>
+          <h2 class="section-title">Escolha a data e o horário livre</h2>
+        </div>
+
+        <div id="date-strip" class="date-strip"></div>
+
+        <div class="date-picker-row">
+          <label for="custom-date">Ou escolha outra data:</label>
+          <input type="date" id="custom-date" style="max-width: 180px;" />
+        </div>
+
+        <div id="slots-container">
+          <div class="empty-state">Selecione uma data acima para ver os horários disponíveis.</div>
+        </div>
+      </section>
+
+      <!-- Passo 3: Dados da cliente e confirmação -->
+      <section id="step-client" class="card hidden">
+        <div class="section-step">
+          <span class="step-number">3</span>
+          <h2 class="section-title">Seus dados para confirmar</h2>
+        </div>
+
+        <div id="booking-summary" class="summary-box"></div>
+
+        <form id="booking-form">
+          <div class="form-grid">
+            <div class="field">
+              <label for="cliente-nome">Seu nome</label>
+              <input
+                type="text"
+                id="cliente-nome"
+                placeholder="Ex: Mariana Silva"
+                required
+                minlength="2"
+              />
+            </div>
+            <div class="field">
+              <label for="cliente-telefone">Seu WhatsApp (com DDD)</label>
+              <input
+                type="tel"
+                id="cliente-telefone"
+                placeholder="(11) 99999-9999"
+                required
+              />
+            </div>
+          </div>
+
+          <button type="submit" id="btn-submit" class="btn btn-primary btn-full">
+            Confirmar agendamento
+          </button>
+        </form>
+      </section>
+    </div>
+
+    <!-- Tela de confirmação concluída -->
+    <section id="confirmation-view" class="card confirmation-card hidden">
+      <div class="check-circle">✓</div>
+      <h2 style="font-size: 1.35rem; margin-bottom: 6px;">Agendamento confirmado!</h2>
+      <p style="color: var(--text-muted); font-size: 0.94rem; margin-bottom: 18px;">
+        Seu horário no <strong>Espaço Romero</strong> está reservado.
+      </p>
+
+      <div id="confirmation-details" class="summary-box" style="text-align: left;"></div>
+
+      <button type="button" id="btn-new-booking" class="btn btn-outline" style="margin-top: 10px;">
+        Fazer outro agendamento
+      </button>
+    </section>
+
+    <p class="footer-note">
+      Espaço Romero &bull; <a href="/admin.html">Acesso da administradora</a>
+    </p>
+  </main>
+
+  <script type="module" src="/booking.js"></script>
+</body>
+</html>

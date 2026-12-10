@@ -1,0 +1,10 @@
+name = "espaco-romero-lembretes-cron"
+main = "worker.ts"
+compatibility_date = "2026-01-01"
+
+[triggers]
+# Executa todo dia às 12:00 UTC (09:00 BRT) e 15:00 UTC (12:00 BRT) para enviar lembretes do dia seguinte
+crons = ["0 12,15 * * *"]
+
+[vars]
+PAGES_APP_URL = "https://espaco-romero.pages.dev"
