@@ -159,6 +159,10 @@ export interface Repository {
     msg: MensagemHistorico,
     clienteNome?: string
   ): Promise<ConversaWhatsapp>;
+  updateClienteNomeConversa(
+    telefone: string,
+    clienteNome: string
+  ): Promise<void>;
   setIaAtivaTelefone(
     telefone: string,
     iaAtiva: boolean,

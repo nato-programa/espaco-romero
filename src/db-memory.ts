@@ -343,6 +343,27 @@ export class InMemoryRepository implements Repository {
     return { ...stored, historico: [...stored.historico] };
   }
 
+  async updateClienteNomeConversa(
+    telefone: string,
+    clienteNome: string
+  ): Promise<void> {
+    const norm = normalizePhone(telefone);
+    const nomeLimpo = clienteNome.trim();
+    if (!norm || !nomeLimpo) return;
+
+    const conv = await this.getOrCreateConversa(norm, nomeLimpo);
+    const variants = new Set(phoneMatchVariants(norm));
+    variants.add(conv.telefone);
+
+    for (const v of variants) {
+      const item = this.conversas.get(v);
+      if (item) {
+        item.cliente_nome = nomeLimpo;
+        item.atualizado_em = new Date().toISOString();
+      }
+    }
+  }
+
   async setIaAtivaTelefone(
     telefone: string,
     iaAtiva: boolean,

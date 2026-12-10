@@ -544,6 +544,24 @@ export class NeonRepository implements Repository {
     return mapConversa((rows as Record<string, unknown>[])[0]);
   }
 
+  async updateClienteNomeConversa(
+    telefone: string,
+    clienteNome: string
+  ): Promise<void> {
+    const norm = normalizePhone(telefone);
+    const nomeLimpo = clienteNome.trim();
+    if (!norm || !nomeLimpo) return;
+
+    await this.getOrCreateConversa(norm, nomeLimpo);
+    const variants = phoneMatchVariants(norm);
+    await this.sql`
+      UPDATE conversas_whatsapp
+      SET cliente_nome = ${nomeLimpo},
+          atualizado_em = NOW()
+      WHERE telefone = ANY(${variants})
+    `;
+  }
+
   async setIaAtivaTelefone(
     telefone: string,
     iaAtiva: boolean,

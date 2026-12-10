@@ -402,7 +402,7 @@ function buildAppointmentCard(ag) {
 
   const timeEl = document.createElement("strong");
   timeEl.style.fontSize = "1rem";
-  timeEl.textContent = `${ag.horario} – ${ag.horario_fim}`;
+  timeEl.textContent = `${ag.data_br} • ${ag.horario} – ${ag.horario_fim}`;
   topLine.appendChild(timeEl);
 
   const statusBadge = document.createElement("span");
@@ -433,11 +433,18 @@ function buildAppointmentCard(ag) {
   srvLine.textContent = `${ag.servico_nome || "Serviço"} • ${ag.preco_formatado}`;
 
   const clientLine = document.createElement("div");
-  clientLine.style.fontSize = "0.88rem";
-  clientLine.style.color = "var(--text-muted)";
-  clientLine.textContent = `${ag.cliente_nome} • `;
+  clientLine.style.fontSize = "0.92rem";
+  clientLine.style.marginTop = "2px";
+  const clientLabel = document.createElement("strong");
+  clientLabel.textContent = `Cliente: ${ag.cliente_nome}`;
+  clientLine.appendChild(clientLabel);
 
   if (ag.cliente_telefone && ag.cliente_telefone !== "00000000000") {
+    const sep = document.createElement("span");
+    sep.style.color = "var(--text-muted)";
+    sep.textContent = " • ";
+    clientLine.appendChild(sep);
+
     const wa = document.createElement("a");
     wa.href = `https://wa.me/${ag.cliente_telefone}`;
     wa.target = "_blank";
@@ -879,7 +886,6 @@ document.getElementById("form-simulador").addEventListener("submit", async (e) =
       method: "POST",
       body: JSON.stringify({
         telefone: "5511999990000",
-        cliente_nome: "Cliente Teste",
         mensagem: texto,
       }),
     });

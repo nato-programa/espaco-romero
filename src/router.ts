@@ -9,6 +9,7 @@ import {
   isValidDateYMD,
   isValidTimeHM,
   normalizePhone,
+  phoneMatchVariants,
   saoPauloLocalToIso,
   saoPauloLocalToMs,
   toSaoPauloParts,
@@ -228,6 +229,41 @@ export async function handleApiRequest(
         repo.listBloqueiosRange(bounds.startIso, bounds.endIso),
       ]);
 
+      // Idempotência: se já existe agendamento confirmado para o mesmo telefone + serviço + data e hora, devolve a confirmação existente
+      const targetStartMs = saoPauloLocalToMs(data, horario);
+      const variants = new Set(phoneMatchVariants(clienteTelefone));
+      const existenteMesmaCliente = agendamentos.find(
+        (a) =>
+          a.status === "confirmado" &&
+          a.servico_id === servico.id &&
+          Date.parse(a.inicio) === targetStartMs &&
+          variants.has(normalizePhone(a.cliente_telefone))
+      );
+      if (existenteMesmaCliente) {
+        const pIni = toSaoPauloParts(existenteMesmaCliente.inicio);
+        const pFim = toSaoPauloParts(existenteMesmaCliente.fim);
+        return jsonResponse(
+          {
+            ja_estava_agendado: true,
+            confirmacao: {
+              id: existenteMesmaCliente.id,
+              cliente_nome: existenteMesmaCliente.cliente_nome,
+              servico_nome: servico.nome,
+              preco_centavos: servico.preco_centavos,
+              preco_formatado: formatCurrencyBRL(servico.preco_centavos),
+              duracao_minutos: servico.duracao_minutos,
+              duracao_formatada: formatDuration(servico.duracao_minutos),
+              data: pIni.date,
+              data_br: pIni.dateBR,
+              dia_semana: pIni.weekdayName,
+              horario: pIni.time,
+              horario_fim: pFim.time,
+            },
+          },
+          200
+        );
+      }
+
       const check = isExactSlotAvailable({
         dateStr: data,
         timeStr: horario,
@@ -250,6 +286,7 @@ export async function handleApiRequest(
       }
 
       try {
+        await repo.updateClienteNomeConversa(clienteTelefone, clienteNome);
         const criado = await repo.createAgendamento({
           cliente_nome: clienteNome,
           cliente_telefone: clienteTelefone,
@@ -326,24 +363,56 @@ export async function handleApiRequest(
           continue;
         }
 
+        // Não usa msg.contactName automático da Meta como nome confirmado da cliente:
+        // o nome deve vir de conversas_whatsapp.cliente_nome já registrado ou ser perguntado à cliente.
         const turn = await processIncomingWhatsAppTurn({
           env,
           repo,
           telefone: msg.from,
-          clienteNome: msg.contactName,
+          clienteNome: "",
           userText: msg.text,
           unsupportedMedia: msg.unsupportedMedia,
           nowMs,
           fetchImpl,
         });
 
+        let whatsappSent = false;
+        let deliveryError: string | null = null;
+
         if (turn.shouldReply && turn.replyText) {
-          await sendWhatsAppTextMessage(env, msg.from, turn.replyText, fetchImpl);
+          try {
+            const sendRes = await sendWhatsAppTextMessage(
+              env,
+              msg.from,
+              turn.replyText,
+              fetchImpl
+            );
+            whatsappSent = sendRes.ok;
+            if (!sendRes.ok) {
+              deliveryError = `Meta HTTP ${sendRes.status}: ${JSON.stringify(
+                sendRes.responseBody
+              )}`;
+              console.error(
+                `[WhatsApp Send Error] Falha ao entregar resposta para ${msg.from}: ${deliveryError}`
+              );
+            }
+          } catch (sendErr) {
+            deliveryError =
+              sendErr instanceof Error ? sendErr.message : String(sendErr);
+            console.error(
+              `[WhatsApp Send Error] Exceção ao enviar resposta para ${msg.from}:`,
+              sendErr
+            );
+          }
         }
 
         processedResults.push({
           messageId: msg.messageId,
           replied: turn.shouldReply,
+          replyText: turn.replyText ?? null,
+          whatsappSent,
+          deliveryError,
+          postCommitError: turn.postCommitError ?? null,
           pausedReason: turn.pausedReason ?? null,
           modelUsed: turn.modelUsed ?? null,
           usedFallback: turn.usedFallback ?? false,
@@ -859,7 +928,7 @@ export async function handleApiRequest(
           mensagem?: string;
         };
         const telefone = normalizePhone(body.telefone || "5511999990000");
-        const clienteNome = String(body.cliente_nome || "Cliente Teste").trim();
+        const clienteNome = String(body.cliente_nome || "").trim();
         const mensagem = String(body.mensagem || "").trim();
 
         if (!mensagem) {

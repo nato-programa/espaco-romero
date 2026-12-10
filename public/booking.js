@@ -272,10 +272,20 @@ function createSummaryRow(label, value, bold = false) {
   return row;
 }
 
+elNome.addEventListener("input", () => {
+  if (state.selectedService && state.selectedSlot) {
+    renderSummary();
+  }
+});
+
 function renderSummary() {
   elSummary.innerHTML = "";
   if (!state.selectedService || !state.selectedSlot) return;
 
+  const nomeDigitado = elNome.value.trim();
+  if (nomeDigitado) {
+    elSummary.appendChild(createSummaryRow("Cliente", nomeDigitado, true));
+  }
   elSummary.appendChild(
     createSummaryRow("Serviço", state.selectedService.nome, true)
   );
@@ -336,7 +346,7 @@ function showConfirmation(c) {
   elBookingFlow.classList.add("hidden");
   elConfirmationDetails.innerHTML = "";
 
-  elConfirmationDetails.appendChild(createSummaryRow("Cliente", c.cliente_nome));
+  elConfirmationDetails.appendChild(createSummaryRow("Cliente", c.cliente_nome, true));
   elConfirmationDetails.appendChild(createSummaryRow("Serviço", c.servico_nome, true));
   elConfirmationDetails.appendChild(
     createSummaryRow("Data", `${c.dia_semana}, ${c.data_br}`)

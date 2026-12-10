@@ -505,14 +505,14 @@ Deno.test("Webhook Meta + Assistente Gemini: validação GET, trava de data amb�
   );
   assertEquals(sentWhatsAppPayloads.length, 1);
 
-  // 3. Cliente agenda com data explícita ("amanhã 14h") -> grava no banco!
+  // 3. Cliente agenda com data explícita ("amanhã 14h") informando o nome -> grava no banco!
   geminiScenario = "confirm_tuesday";
   await handleApiRequest(
     new Request("https://espaco-romero.pages.dev/api/whatsapp/webhook", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(
-        buildMetaWebhookPayload("wamid.2", "melhor amanhã às 14h então")
+        buildMetaWebhookPayload("wamid.2", "melhor amanhã às 14h então, meu nome é Beatriz")
       ),
     }),
     { env, repo, nowMs: () => FIXED_NOW_MS, fetchImpl: mockFetch }
@@ -871,6 +871,493 @@ Deno.test("Fallback de modelos: aciona apenas em 503/429 (nunca em 400, 401 ou 4
       `Status ${fatalStatus} não deve tentar retry nem fallback`
     );
   }
+});
+
+Deno.test("1. Agendamento sem nome: assistente pede o nome e NÃO grava o agendamento", async () => {
+  const repo = new InMemoryRepository();
+  const env = createTestEnv();
+  const toolResps: Array<Record<string, unknown>> = [];
+
+  const mockFetch: typeof fetch = async (input, init) => {
+    const url = String(input);
+    if (url.includes("graph.facebook.com")) {
+      return new Response(JSON.stringify({ messages: [{ id: "wamid.out" }] }), { status: 200 });
+    }
+    const reqBody = JSON.parse(String(init?.body ?? "{}"));
+    const last = reqBody.contents[reqBody.contents.length - 1];
+    const fnResp = last.parts?.find((p: Record<string, unknown>) => p.functionResponse)?.functionResponse?.response;
+
+    if (!fnResp) {
+      // Mesmo se o modelo tentar chamar criar_agendamento sem a cliente ter dito o nome (ou inventar "Cliente"):
+      return new Response(
+        JSON.stringify({
+          candidates: [{
+            content: {
+              role: "model",
+              parts: [{
+                functionCall: {
+                  name: "criar_agendamento",
+                  args: { servico_id: 1, data: "2026-12-15", horario: "14:00", cliente_nome: "Cliente" },
+                },
+              }],
+            },
+          }],
+        }),
+        { status: 200 }
+      );
+    }
+
+    toolResps.push(fnResp);
+    return new Response(
+      JSON.stringify({
+        candidates: [{
+          content: {
+            role: "model",
+            parts: [{ text: "Pra eu confirmar seu horário, qual é o seu nome?" }],
+          },
+        }],
+      }),
+      { status: 200 }
+    );
+  };
+
+  const webhookRes = await handleApiRequest(
+    new Request("https://espaco-romero.pages.dev/api/whatsapp/webhook", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        object: "whatsapp_business_account",
+        entry: [{
+          changes: [{
+            value: {
+              contacts: [{ wa_id: "5511966661111", profile: { name: "~ ✨" } }],
+              messages: [{
+                from: "5511966661111",
+                id: "wamid.noname.1",
+                type: "text",
+                text: { body: "quero alongamento dia 15/12 às 14h" },
+              }],
+            },
+          }],
+        }],
+      }),
+    }),
+    { env, repo, nowMs: () => FIXED_NOW_MS, fetchImpl: mockFetch }
+  );
+
+  assertEquals(webhookRes.status, 200);
+  const body = await webhookRes.json();
+  assert(
+    body.processed[0].replyText.toLowerCase().includes("qual é o seu nome"),
+    "Deve perguntar o nome da cliente"
+  );
+  assertEquals(toolResps[0]?.sucesso, false);
+  assertEquals(toolResps[0]?.requer_nome_cliente, true);
+
+  const agendamentos = await repo.listAgendamentosAtivosPorTelefone(
+    "5511966661111",
+    new Date(FIXED_NOW_MS).toISOString()
+  );
+  assertEquals(agendamentos.length, 0, "Não pode gravar agendamento sem o nome da cliente");
+});
+
+Deno.test("2. Nome informado: o nome é salvo em conversas_whatsapp e no agendamento", async () => {
+  const repo = new InMemoryRepository();
+  const env = createTestEnv();
+
+  // Simula histórico onde a assistente acabou de perguntar o nome para Alongamento 15/12 às 14h
+  await repo.appendMensagemConversa("5511966662222", {
+    role: "user",
+    text: "quero alongamento dia 15/12 às 14h",
+    ts: new Date(FIXED_NOW_MS).toISOString(),
+  });
+  await repo.appendMensagemConversa("5511966662222", {
+    role: "assistant",
+    text: "Pra eu confirmar seu horário, qual é o seu nome?",
+    ts: new Date(FIXED_NOW_MS).toISOString(),
+  });
+
+  // Turno A: cliente responde apenas "Maria"
+  const resMaria = await processIncomingWhatsAppTurn({
+    env,
+    repo,
+    telefone: "5511966662222",
+    clienteNome: "",
+    userText: "Maria",
+    nowMs: FIXED_NOW_MS,
+    fetchImpl: async (_input, init) => {
+      const reqBody = JSON.parse(String(init?.body ?? "{}"));
+      const last = reqBody.contents[reqBody.contents.length - 1];
+      const fnResp = last.parts?.find((p: Record<string, unknown>) => p.functionResponse)?.functionResponse?.response;
+
+      if (!fnResp) {
+        return new Response(
+          JSON.stringify({
+            candidates: [{
+              content: {
+                role: "model",
+                parts: [{
+                  functionCall: {
+                    name: "criar_agendamento",
+                    args: { servico_id: 1, data: "2026-12-15", horario: "14:00", cliente_nome: "Maria" },
+                  },
+                }],
+              },
+            }],
+          }),
+          { status: 200 }
+        );
+      }
+
+      return new Response(
+        JSON.stringify({
+          candidates: [{
+            content: {
+              role: "model",
+              parts: [{ text: String(fnResp.mensagem_confirmacao) }],
+            },
+          }],
+        }),
+        { status: 200 }
+      );
+    },
+  });
+
+  assertEquals(resMaria.shouldReply, true);
+  assert(resMaria.replyText?.includes("Maria"));
+
+  // Verifica se salvou em conversas_whatsapp.cliente_nome E em agendamentos.cliente_nome
+  const conversaSalva = await repo.getOrCreateConversa("5511966662222");
+  assertEquals(conversaSalva.cliente_nome, "Maria");
+
+  const ags = await repo.listAgendamentosAtivosPorTelefone(
+    "5511966662222",
+    new Date(FIXED_NOW_MS).toISOString()
+  );
+  assertEquals(ags.length, 1);
+  assertEquals(ags[0].cliente_nome, "Maria");
+
+  // Verifica que o nome aparece no endpoint do painel da administradora (/api/admin/agenda)
+  const adminRes = await handleApiRequest(
+    new Request("https://espaco-romero.pages.dev/api/admin/agenda?data=2026-12-15&modo=dia", {
+      headers: { "X-Admin-Password": env.ADMIN_PASSWORD! },
+    }),
+    { env, repo, nowMs: () => FIXED_NOW_MS }
+  );
+  const adminJson = await adminRes.json();
+  assertEquals(adminJson.agendamentos[0].cliente_nome, "Maria");
+});
+
+Deno.test("3. Nome já conhecido: a assistente não pergunta o nome de novo", async () => {
+  const repo = new InMemoryRepository();
+  const env = createTestEnv();
+  await repo.updateClienteNomeConversa("5511966662222", "Maria");
+
+  let systemPromptVisto = "";
+  const segundosToolResps: Array<Record<string, unknown>> = [];
+
+  await processIncomingWhatsAppTurn({
+    env,
+    repo,
+    telefone: "5511966662222",
+    clienteNome: "",
+    userText: "quero marcar blindagem dia 17/12 às 10h",
+    nowMs: FIXED_NOW_MS,
+    fetchImpl: async (_input, init) => {
+      const reqBody = JSON.parse(String(init?.body ?? "{}"));
+      systemPromptVisto = reqBody.systemInstruction.parts[0].text;
+      const last = reqBody.contents[reqBody.contents.length - 1];
+      const fnResp = last.parts?.find((p: Record<string, unknown>) => p.functionResponse)?.functionResponse?.response;
+
+      if (!fnResp) {
+        // Mesmo omitindo cliente_nome nos args, deve usar "Maria" já salvo sem pedir de novo!
+        return new Response(
+          JSON.stringify({
+            candidates: [{
+              content: {
+                role: "model",
+                parts: [{
+                  functionCall: {
+                    name: "criar_agendamento",
+                    args: { servico_id: 3, data: "2026-12-17", horario: "10:00" },
+                  },
+                }],
+              },
+            }],
+          }),
+          { status: 200 }
+        );
+      }
+
+      segundosToolResps.push(fnResp);
+      return new Response(
+        JSON.stringify({
+          candidates: [{
+            content: {
+              role: "model",
+              parts: [{ text: String(fnResp.mensagem_confirmacao) }],
+            },
+          }],
+        }),
+        { status: 200 }
+      );
+    },
+  });
+
+  assert(
+    systemPromptVisto.includes('"Maria" (NOME JÁ CADASTRADO'),
+    "Prompt deve informar que o nome Maria já é conhecido para não perguntar de novo"
+  );
+  assertEquals(segundosToolResps[0]?.sucesso, true);
+  assertEquals(segundosToolResps[0]?.requer_nome_cliente, undefined);
+
+  const todosAgs = await repo.listAgendamentosAtivosPorTelefone(
+    "5511966662222",
+    new Date(FIXED_NOW_MS).toISOString()
+  );
+  assertEquals(todosAgs.length, 1);
+  assertEquals(todosAgs[0].cliente_nome, "Maria");
+});
+
+Deno.test("4. Confirmação duplicada do mesmo telefone/serviço/data/hora: não cria segundo agendamento e responde 'já está agendado'", async () => {
+  const repo = new InMemoryRepository();
+  const env = createTestEnv();
+
+  // Agendamento já existente da Maria (5511966663333) para terça 15/12 às 14:00
+  await repo.updateClienteNomeConversa("5511966663333", "Maria");
+  await repo.createAgendamento({
+    cliente_nome: "Maria",
+    cliente_telefone: "5511966663333",
+    servico_id: 1, // Alongamento
+    inicio: saoPauloLocalToIso("2026-12-15", "14:00"),
+    fim: saoPauloLocalToIso("2026-12-15", "16:30"),
+    origem: "whatsapp",
+  });
+
+  // Teste 4: Mesma cliente (5511966663333) manda "isso" novamente confirmando o mesmo horário
+  const idempotentOutputs: Array<Record<string, unknown>> = [];
+  const resDuplicada = await processIncomingWhatsAppTurn({
+    env,
+    repo,
+    telefone: "5511966663333",
+    clienteNome: "",
+    userText: "isso",
+    nowMs: FIXED_NOW_MS,
+    fetchImpl: async (_input, init) => {
+      const reqBody = JSON.parse(String(init?.body ?? "{}"));
+      const last = reqBody.contents[reqBody.contents.length - 1];
+      const fnResp = last.parts?.find((p: Record<string, unknown>) => p.functionResponse)?.functionResponse?.response;
+
+      if (!fnResp) {
+        return new Response(
+          JSON.stringify({
+            candidates: [{
+              content: {
+                role: "model",
+                parts: [{
+                  functionCall: {
+                    name: "criar_agendamento",
+                    args: { servico_id: 1, data: "2026-12-15", horario: "14:00" },
+                  },
+                }],
+              },
+            }],
+          }),
+          { status: 200 }
+        );
+      }
+
+      idempotentOutputs.push(fnResp);
+      return new Response(
+        JSON.stringify({
+          candidates: [{
+            content: {
+              role: "model",
+              parts: [{ text: String(fnResp.mensagem_confirmacao) }],
+            },
+          }],
+        }),
+        { status: 200 }
+      );
+    },
+  });
+
+  assertEquals(idempotentOutputs[0]?.sucesso, true);
+  assertEquals(idempotentOutputs[0]?.ja_estava_agendado, true);
+  assertEquals(
+    resDuplicada.replyText,
+    "Já está agendado! Seu alongamento está marcado para terça, 15/12 às 14h, no nome de Maria."
+  );
+
+  const agsMaria = await repo.listAgendamentosAtivosPorTelefone(
+    "5511966663333",
+    new Date(FIXED_NOW_MS).toISOString()
+  );
+  assertEquals(agsMaria.length, 1, "Não deve criar segundo agendamento para a mesma cliente");
+});
+
+Deno.test("5. Mesmo horário ocupado por outro telefone: responde que está ocupado e oferece alternativas", async () => {
+  const repo = new InMemoryRepository();
+  const env = createTestEnv();
+
+  await repo.createAgendamento({
+    cliente_nome: "Maria",
+    cliente_telefone: "5511966663333",
+    servico_id: 1,
+    inicio: saoPauloLocalToIso("2026-12-15", "14:00"),
+    fim: saoPauloLocalToIso("2026-12-15", "16:30"),
+    origem: "whatsapp",
+  });
+
+  // Outro telefone (5511966664444 - Carla) pede o mesmo horário (terça 15/12 às 14:00)
+  await repo.updateClienteNomeConversa("5511966664444", "Carla");
+  const outroTelOutputs: Array<Record<string, unknown>> = [];
+
+  const resOutraCliente = await processIncomingWhatsAppTurn({
+    env,
+    repo,
+    telefone: "5511966664444",
+    clienteNome: "",
+    userText: "quero alongamento dia 15/12 às 14h",
+    nowMs: FIXED_NOW_MS,
+    fetchImpl: async (_input, init) => {
+      const reqBody = JSON.parse(String(init?.body ?? "{}"));
+      const last = reqBody.contents[reqBody.contents.length - 1];
+      const fnResp = last.parts?.find((p: Record<string, unknown>) => p.functionResponse)?.functionResponse?.response;
+
+      if (!fnResp) {
+        return new Response(
+          JSON.stringify({
+            candidates: [{
+              content: {
+                role: "model",
+                parts: [{
+                  functionCall: {
+                    name: "criar_agendamento",
+                    args: { servico_id: 1, data: "2026-12-15", horario: "14:00" },
+                  },
+                }],
+              },
+            }],
+          }),
+          { status: 200 }
+        );
+      }
+
+      outroTelOutputs.push(fnResp);
+      const alts = fnResp.proximos_2_horarios_livres as Array<{ horario: string }>;
+      return new Response(
+        JSON.stringify({
+          candidates: [{
+            content: {
+              role: "model",
+              parts: [{
+                text: `Terça 14h já está ocupada, tenho ${alts[0].horario} ou ${alts[1].horario}. Qual você prefere?`,
+              }],
+            },
+          }],
+        }),
+        { status: 200 }
+      );
+    },
+  });
+
+  assertEquals(outroTelOutputs[0]?.sucesso, false);
+  assertEquals(outroTelOutputs[0]?.disponivel, false);
+  assertEquals((outroTelOutputs[0]?.proximos_2_horarios_livres as unknown[])?.length, 2);
+  assert(resOutraCliente.replyText?.includes("ocupada"));
+});
+
+Deno.test("6. Erro na resposta do Gemini ou no envio WhatsApp DEPOIS de gravar devolve sucesso com a confirmação sem duplicar", async () => {
+  const repo = new InMemoryRepository();
+  const env = createTestEnv();
+  await repo.updateClienteNomeConversa("5511966665555", "Luciana");
+
+  // Cenário 6A: criar_agendamento grava no banco no passo 0, mas o Gemini falha (500) no passo 1 E o envio da Meta falha (500)
+  let geminiCallCount = 0;
+  const mockFetchFalhaPosCommit: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url.includes("graph.facebook.com")) {
+      return new Response(JSON.stringify({ error: "Meta temporary failure" }), {
+        status: 500,
+      });
+    }
+
+    geminiCallCount++;
+    if (geminiCallCount === 1) {
+      return new Response(
+        JSON.stringify({
+          candidates: [{
+            content: {
+              role: "model",
+              parts: [{
+                functionCall: {
+                  name: "criar_agendamento",
+                  args: { servico_id: 1, data: "2026-12-15", horario: "14:00" },
+                },
+              }],
+            },
+          }],
+        }),
+        { status: 200 }
+      );
+    }
+
+    // Falha depois de o agendamento já ter sido gravado!
+    return new Response("Internal Server Error after DB commit", { status: 500 });
+  };
+
+  const webhookRes = await handleApiRequest(
+    new Request("https://espaco-romero.pages.dev/api/whatsapp/webhook", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        object: "whatsapp_business_account",
+        entry: [{
+          changes: [{
+            value: {
+              messages: [{
+                from: "5511966665555",
+                id: "wamid.postcommit.1",
+                type: "text",
+                text: { body: "confirma alongamento dia 15/12 às 14h" },
+              }],
+            },
+          }],
+        }],
+      }),
+    }),
+    { env, repo, nowMs: () => FIXED_NOW_MS, fetchImpl: mockFetchFalhaPosCommit }
+  );
+
+  // Webhook NÃO pode devolver 500: deve devolver 200 com replied=true e o texto da confirmação!
+  assertEquals(webhookRes.status, 200);
+  const json1 = await webhookRes.json();
+  assertEquals(json1.received, true);
+  assertEquals(json1.processed[0].replied, true);
+  assert(
+    json1.processed[0].replyText.includes("Luciana") &&
+      json1.processed[0].replyText.includes("Alongamento") &&
+      json1.processed[0].replyText.includes("15/12") &&
+      json1.processed[0].replyText.includes("14:00"),
+    `Confirmação deveria conter dados do agendamento, veio: ${json1.processed[0].replyText}`
+  );
+  assertEquals(json1.processed[0].whatsappSent, false);
+  assert(Boolean(json1.processed[0].deliveryError), "Deve registrar erro de entrega");
+  assert(Boolean(json1.processed[0].postCommitError), "Deve registrar erro pós-gravação do Gemini");
+
+  // Histórico da conversa deve ter sido salvo ANTES da tentativa de envio
+  const conv = await repo.getOrCreateConversa("5511966665555");
+  const ultimaMsg = conv.historico[conv.historico.length - 1];
+  assertEquals(ultimaMsg.role, "assistant");
+  assert(ultimaMsg.text.includes("Luciana"));
+
+  // Se a cliente mandar "isso" de novo em seguida, não duplica o agendamento
+  const ags = await repo.listAgendamentosAtivosPorTelefone(
+    "5511966665555",
+    new Date(FIXED_NOW_MS).toISOString()
+  );
+  assertEquals(ags.length, 1);
 });
 
 

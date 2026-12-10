@@ -7,10 +7,15 @@ import {
   formatDuration,
   getDayBoundsIso,
   isExactSlotAvailable,
+  isValidDateYMD,
+  isValidTimeHM,
+  normalizePhone,
+  phoneMatchVariants,
   saoPauloLocalToMs,
   toSaoPauloParts,
 } from "./scheduling.ts";
 import {
+  Agendamento,
   Configuracoes,
   Env,
   MensagemHistorico,
@@ -19,6 +24,100 @@ import {
   SlotConflictError,
   SlotDisponivel,
 } from "./types.ts";
+
+const PLACEHOLDER_CLIENT_NAMES = new Set([
+  "cliente",
+  "cliente whatsapp",
+  "cliente teste",
+  "test",
+  "test user",
+  "teste",
+  "user",
+  "usuario",
+  "usuário",
+  "desconhecido",
+  "sem nome",
+  "nao informado",
+  "não informado",
+  "whatsapp",
+]);
+
+export function sanitizeRealClientName(raw?: string | null): string {
+  if (!raw) return "";
+  const cleaned = raw.replace(/\s+/g, " ").trim();
+  if (!cleaned) return "";
+  if (PLACEHOLDER_CLIENT_NAMES.has(cleaned.toLowerCase())) return "";
+  // Exige ao menos 2 letras reais (evita emojis isolados, pontos ou números)
+  if (!/\p{L}.*\p{L}/u.test(cleaned)) return "";
+  return cleaned;
+}
+
+function normalizeAsciiLower(text: string): string {
+  return text
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+}
+
+function wasNameMentionedByUser(candidateName: string, userMessages: string[]): boolean {
+  const normCandidate = normalizeAsciiLower(candidateName);
+  const tokens = normCandidate
+    .split(/[^a-z]+/)
+    .filter((t) => t.length >= 2);
+  if (tokens.length === 0) return false;
+
+  const corpus = normalizeAsciiLower(userMessages.join(" "));
+  const firstToken = tokens[0];
+  const wordRegex = new RegExp(`(^|[^a-z])${firstToken}([^a-z]|$)`);
+  return wordRegex.test(corpus);
+}
+
+function findExistingSameBooking(
+  agendamentos: Agendamento[],
+  telefone: string,
+  servicoId: number,
+  dateStr: string,
+  timeStr: string
+): Agendamento | undefined {
+  if (!isValidDateYMD(dateStr) || !isValidTimeHM(timeStr)) return undefined;
+  const targetStartMs = saoPauloLocalToMs(dateStr, timeStr);
+  const variants = new Set(phoneMatchVariants(telefone));
+  if (variants.size === 0) return undefined;
+
+  return agendamentos.find(
+    (a) =>
+      a.status === "confirmado" &&
+      a.servico_id === servicoId &&
+      Date.parse(a.inicio) === targetStartMs &&
+      variants.has(normalizePhone(a.cliente_telefone))
+  );
+}
+
+function formatFriendlyHour(timeHM: string): string {
+  const [hStr, mStr] = timeHM.split(":");
+  const h = Number(hStr);
+  if (Number.isNaN(h)) return timeHM;
+  return mStr === "00" ? `${h}h` : `${h}h${mStr}`;
+}
+
+function formatAlreadyBookedMessage(
+  servicoNome: string,
+  inicioIso: string,
+  clienteNome: string
+): string {
+  const p = toSaoPauloParts(inicioIso);
+  return `Já está agendado! Seu ${servicoNome.toLowerCase()} está marcado para ${p.weekdayShort}, ${p.shortDateBR} às ${formatFriendlyHour(p.time)}, no nome de ${clienteNome}.`;
+}
+
+function formatNewBookingMessage(
+  servico: Servico,
+  slot: SlotDisponivel,
+  clienteNome: string,
+  usarEmoji: Configuracoes["usar_emoji"]
+): string {
+  const emoji = usarEmoji === "sim" ? " ✨" : "";
+  return `Prontinho, ${clienteNome}! ${servico.nome} marcado para ${slot.dia_semana_curto}, ${slot.data_curta_br} às ${slot.horario} (${formatCurrencyBRL(servico.preco_centavos)})${emoji} Te mando um lembrete um dia antes.`;
+}
 
 export function stripEmojis(text: string): string {
   return text
@@ -105,9 +204,13 @@ function buildSystemInstruction(
       ? `- Use emojis COM MODERAÇÃO (como 💅 e ✨), APENAS na saudação inicial ou na confirmação do agendamento, NUNCA em toda frase (máximo de 1 ou 2 emojis na mensagem inteira).`
       : `- NÃO USE NENHUM EMOJI em hipótese alguma (configuração usar_emoji = não).`;
 
+  const statusNomeCliente = clienteNome
+    ? `"${clienteNome}" (NOME JÁ CADASTRADO — NÃO pergunte o nome novamente; use "${clienteNome}" e pode chamá-la pelo nome)`
+    : `AINDA NÃO INFORMADO (OBRIGATÓRIO perguntar o nome da cliente antes de gravar qualquer agendamento!)`;
+
   return `Você é "${config.nome_assistente}", assistente virtual de atendimento no WhatsApp do salão **Espaço Romero** (1 profissional).
 Data e hora atual em São Paulo: ${nowParts.weekdayName}, ${nowParts.dateBR} às ${nowParts.time}.
-Cliente atual: ${clienteNome || "Cliente"}
+Nome cadastrado da cliente: ${statusNomeCliente}
 
 HORÁRIO DE FUNCIONAMENTO DO SALÃO:
 - Dias de funcionamento: ${diasAtivos}
@@ -136,10 +239,17 @@ REGRAS DURAS INVIOLÁVEIS:
    - Primeiro consulte a disponibilidade na próxima ocorrência desse dia da semana (\`consultar_disponibilidade\`).
    - Se estiver livre, NÃO crie o agendamento ainda: confirme com a cliente qual data exata ela deseja (ex: "Tenho horário livre! Só pra confirmar: seria nesta próxima terça, dia 15/12, às 14h, para Alongamento (R$ 170,00)?").
    - Se já estiver ocupado nessa próxima data, avise que está ocupado e já ofereça os 2 horários livres mais próximos retornados pela ferramenta (ex: "Na próxima terça (15/12) às 14h já está ocupada, tenho às 16h ou quarta (16/12) às 14h. Qual você prefere?").
-4. Se o horário pedido não estiver livre, ofereça SEMPRE os 2 horários livres mais próximos retornados pela ferramenta.
-5. Ao confirmar um agendamento criado com \`criar_agendamento\`, informe sempre: serviço, data/dia, horário e preço, e avise que enviará um lembrete um dia antes (ex: "Prontinho! Alongamento marcado terça (15/12) às 14h (${formatCurrencyBRL(17000)}) ✨ Te mando um lembrete um dia antes.").
-6. Para remarcar ou cancelar, consulte primeiro \`consultar_meus_agendamentos\` e depois use \`remarcar_agendamento\` ou \`cancelar_agendamento\`.
-7. Se você não souber responder algo (ex: dúvidas técnicas fora do catálogo, valores especiais, reclamações, envio de áudio/imagem que não dá para ver) OU se a cliente pedir para falar com a dona/atendente humana, chame \`transferir_para_humana\` e responda: "Vou chamar a dona pra te ajudar nisso, tá?"`;
+4. NOME OBRIGATÓRIO DA CLIENTE ANTES DE AGENDAR:
+   - Antes de confirmar qualquer agendamento, você PRECISA saber o nome da cliente.
+   - Se o nome ainda NÃO estiver cadastrado acima (e ela ainda não tiver dito o nome na conversa), verifique a disponibilidade normalmente, mas NÃO grave o agendamento ainda: pergunte o nome dela, por exemplo: "Pra eu confirmar seu horário, qual é o seu nome?"
+   - Quando a cliente responder apenas o nome (ex: "Maria"), use esse nome em \`criar_agendamento\` e conclua a confirmação do horário que já estava sendo combinado, sem recomeçar a conversa.
+   - Se o nome já estiver cadastrado acima, NUNCA pergunte o nome de novo. Use o nome salvo.
+5. CONFIRMAÇÃO DUPLICADA (IDEMPOTÊNCIA):
+   - Se \`consultar_disponibilidade\` ou \`criar_agendamento\` indicar \`ja_estava_agendado: true\` ou \`ja_agendado_para_esta_cliente: true\`, significa que o horário já pertence a ESTA MESMA cliente. NUNCA diga que está ocupado e NUNCA ofereça outros horários; responda: "Já está agendado! Seu [serviço] está marcado para [dia], [DD/MM] às [HH:MM], no nome de [nome da cliente]."
+6. Se o horário pedido estiver ocupado por OUTRA pessoa, ofereça SEMPRE os 2 horários livres mais próximos retornados pela ferramenta.
+7. Ao confirmar um agendamento criado com \`criar_agendamento\`, informe sempre: nome da cliente, serviço, data/dia, horário e preço, e avise que enviará um lembrete um dia antes.
+8. Para remarcar ou cancelar, consulte primeiro \`consultar_meus_agendamentos\` e depois use \`remarcar_agendamento\` ou \`cancelar_agendamento\`.
+9. Se você não souber responder algo (ex: dúvidas técnicas fora do catálogo, valores especiais, reclamações, envio de áudio/imagem que não dá para ver) OU se a cliente pedir para falar com a dona/atendente humana, chame \`transferir_para_humana\` e responda: "Vou chamar a dona pra te ajudar nisso, tá?"`;
 }
 
 const GEMINI_TOOLS_DECLARATION = [
@@ -189,7 +299,7 @@ const GEMINI_TOOLS_DECLARATION = [
       {
         name: "criar_agendamento",
         description:
-          "Cria um agendamento confirmado na agenda somente após ter serviço, data exata confirmada e horário livre.",
+          "Cria um agendamento confirmado na agenda somente após ter serviço, data exata confirmada, horário livre e o nome real da cliente.",
         parameters: {
           type: "OBJECT",
           properties: {
@@ -207,10 +317,26 @@ const GEMINI_TOOLS_DECLARATION = [
             },
             cliente_nome: {
               type: "STRING",
-              description: "Nome da cliente.",
+              description:
+                "Nome real informado pela cliente (ou nome já cadastrado na conversa). Nunca invente nem use 'Cliente'.",
             },
           },
           required: ["servico_id", "data", "horario"],
+        },
+      },
+      {
+        name: "registrar_nome_cliente",
+        description:
+          "Salva o nome informado pela cliente na conversa do WhatsApp quando ela se apresentar.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            cliente_nome: {
+              type: "STRING",
+              description: "Nome real informado pela cliente.",
+            },
+          },
+          required: ["cliente_nome"],
         },
       },
       {
@@ -291,6 +417,8 @@ interface ToolContext {
   userText: string;
   historicoAnterior: MensagemHistorico[];
   nowMs: number;
+  confirmedActionReply: string | null;
+  postCommitError: string | null;
 }
 
 async function executeAssistantTool(
@@ -344,6 +472,41 @@ async function executeAssistantTool(
     );
 
     if (horarioDesejado) {
+      const mesmoAgendamento = findExistingSameBooking(
+        agendamentos,
+        telefone,
+        servico.id,
+        data,
+        horarioDesejado
+      );
+
+      if (mesmoAgendamento) {
+        const msgJaAgendado = formatAlreadyBookedMessage(
+          servico.nome,
+          mesmoAgendamento.inicio,
+          mesmoAgendamento.cliente_nome
+        );
+        return {
+          ja_agendado_para_esta_cliente: true,
+          horario_desejado_livre: false,
+          agendamento_existente: {
+            id: mesmoAgendamento.id,
+            cliente_nome: mesmoAgendamento.cliente_nome,
+            servico: servico.nome,
+            preco: formatCurrencyBRL(servico.preco_centavos),
+            data,
+            data_br: dataParts.dateBR,
+            data_curta_br: dataParts.shortDateBR,
+            dia_semana: dataParts.weekdayName,
+            dia_semana_curto: dataParts.weekdayShort,
+            horario: horarioDesejado,
+          },
+          mensagem_confirmacao: msgJaAgendado,
+          instrucao:
+            "Este horário já está agendado para esta mesma cliente! NÃO diga que está ocupado e NÃO ofereça alternativas. Responda exatamente que já está agendado com os dados acima.",
+        };
+      }
+
       const check = isExactSlotAvailable({
         dateStr: data,
         timeStr: horarioDesejado,
@@ -429,11 +592,27 @@ async function executeAssistantTool(
     };
   }
 
+  if (name === "registrar_nome_cliente") {
+    const candidato = sanitizeRealClientName(String(args.cliente_nome ?? ""));
+    const userMsgs = [
+      ...historicoAnterior.filter((m) => m.role === "user").map((m) => m.text),
+      userText,
+    ];
+    if (!candidato || !wasNameMentionedByUser(candidato, userMsgs)) {
+      return {
+        sucesso: false,
+        erro: "Informe apenas o nome real dito pela cliente na conversa.",
+      };
+    }
+    await repo.updateClienteNomeConversa(telefone, candidato);
+    ctx.clienteNome = candidato;
+    return { sucesso: true, cliente_nome: candidato };
+  }
+
   if (name === "criar_agendamento") {
     const servicoId = Number(args.servico_id);
     const data = String(args.data ?? "").trim();
     const horario = String(args.horario ?? "").trim();
-    const nomeFinal = String(args.cliente_nome ?? "").trim() || clienteNome || "Cliente WhatsApp";
 
     const servico = await repo.getServicoById(servicoId);
     if (!servico || !servico.ativo) {
@@ -441,6 +620,54 @@ async function executeAssistantTool(
     }
 
     const { agendamentos, bloqueios } = await fetchAgendaWindow(repo, data, 15);
+
+    // 1. IDEMPOTÊNCIA: verifica primeiro se já existe agendamento ativo para o MESMO telefone + serviço + data e hora
+    const existenteMesmoTelefone = findExistingSameBooking(
+      agendamentos,
+      telefone,
+      servico.id,
+      data,
+      horario
+    );
+    if (existenteMesmoTelefone) {
+      const pIni = toSaoPauloParts(existenteMesmoTelefone.inicio);
+      const pFim = toSaoPauloParts(existenteMesmoTelefone.fim);
+      const msgIdempotente = formatAlreadyBookedMessage(
+        servico.nome,
+        existenteMesmoTelefone.inicio,
+        existenteMesmoTelefone.cliente_nome
+      );
+      ctx.confirmedActionReply = msgIdempotente;
+      if (sanitizeRealClientName(existenteMesmoTelefone.cliente_nome)) {
+        await repo.updateClienteNomeConversa(
+          telefone,
+          existenteMesmoTelefone.cliente_nome
+        );
+        ctx.clienteNome = existenteMesmoTelefone.cliente_nome;
+      }
+      return {
+        sucesso: true,
+        ja_estava_agendado: true,
+        agendamento: {
+          id: existenteMesmoTelefone.id,
+          cliente_nome: existenteMesmoTelefone.cliente_nome,
+          servico: servico.nome,
+          preco: formatCurrencyBRL(servico.preco_centavos),
+          duracao_minutos: servico.duracao_minutos,
+          data: pIni.date,
+          data_br: pIni.dateBR,
+          data_curta_br: pIni.shortDateBR,
+          dia_semana: pIni.weekdayName,
+          dia_semana_curto: pIni.weekdayShort,
+          horario: pIni.time,
+          horario_fim: pFim.time,
+        },
+        mensagem_confirmacao: msgIdempotente,
+        instrucao:
+          "Este horário já estava agendado para esta mesma cliente. NÃO diga que está ocupado e NÃO ofereça outros horários; responda informando que já está agendado com serviço, data, horário e nome da cliente.",
+      };
+    }
+
     const check = isExactSlotAvailable({
       dateStr: data,
       timeStr: horario,
@@ -451,7 +678,7 @@ async function executeAssistantTool(
       nowMs,
     });
 
-    // Trava dura: se a data veio de um dia da semana ambíguo ("terça") ainda não confirmado, bloqueia criação prematura
+    // 2. Trava dura: se a data veio de um dia da semana ambíguo ("terça") ainda não confirmado, bloqueia criação prematura
     if (hasUnconfirmedAmbiguousWeekday(userText, historicoAnterior, data)) {
       const p = toSaoPauloParts(saoPauloLocalToMs(data, "12:00"));
       const proximos2 = check.available
@@ -480,6 +707,7 @@ async function executeAssistantTool(
       };
     }
 
+    // 3. Se estiver ocupado por OUTRO telefone / bloqueio / fora de horário, oferece os 2 mais próximos
     if (!check.available || !check.slot) {
       const proximos2 = findNearestAvailableSlots({
         requestedDate: data,
@@ -499,7 +727,47 @@ async function executeAssistantTool(
       };
     }
 
+    // 4. REGRA OBRIGATÓRIA: exigir nome real da cliente antes de gravar qualquer agendamento
+    const convAtual = await repo.getOrCreateConversa(telefone);
+    const nomeSalvo =
+      sanitizeRealClientName(convAtual.cliente_nome) ||
+      sanitizeRealClientName(ctx.clienteNome);
+    const nomeArg = sanitizeRealClientName(String(args.cliente_nome ?? ""));
+    const userMsgs = [
+      ...historicoAnterior.filter((m) => m.role === "user").map((m) => m.text),
+      userText,
+    ];
+
+    let nomeFinal = "";
+    if (nomeArg && wasNameMentionedByUser(nomeArg, userMsgs)) {
+      nomeFinal = nomeArg;
+    } else if (nomeSalvo) {
+      nomeFinal = nomeSalvo;
+    }
+
+    if (!nomeFinal) {
+      return {
+        sucesso: false,
+        requer_nome_cliente: true,
+        horario_disponivel: true,
+        servico: servico.nome,
+        preco: formatCurrencyBRL(servico.preco_centavos),
+        data: check.slot.data,
+        data_br: check.slot.data_br,
+        data_curta_br: check.slot.data_curta_br,
+        dia_semana: check.slot.dia_semana,
+        horario: check.slot.horario,
+        pergunta_sugerida: "Pra eu confirmar seu horário, qual é o seu nome?",
+        instrucao:
+          "O horário está livre, mas o nome da cliente ainda não é conhecido. NÃO grave nem confirme o agendamento ainda: pergunte o nome dela (ex: 'Pra eu confirmar seu horário, qual é o seu nome?').",
+      };
+    }
+
     try {
+      // Salva o nome em conversas_whatsapp.cliente_nome e grava o agendamento em agendamentos.cliente_nome
+      await repo.updateClienteNomeConversa(telefone, nomeFinal);
+      ctx.clienteNome = nomeFinal;
+
       const criado = await repo.createAgendamento({
         cliente_nome: nomeFinal,
         cliente_telefone: telefone,
@@ -511,10 +779,18 @@ async function executeAssistantTool(
         ia_ativa: true,
       });
 
+      ctx.confirmedActionReply = formatNewBookingMessage(
+        servico,
+        check.slot,
+        nomeFinal,
+        config.usar_emoji
+      );
+
       return {
         sucesso: true,
         agendamento: {
           id: criado.id,
+          cliente_nome: nomeFinal,
           servico: servico.nome,
           preco: formatCurrencyBRL(servico.preco_centavos),
           duracao_minutos: servico.duracao_minutos,
@@ -526,9 +802,33 @@ async function executeAssistantTool(
           horario: check.slot.horario,
           horario_fim: check.slot.horario_fim,
         },
+        mensagem_confirmacao: ctx.confirmedActionReply,
       };
     } catch (err) {
       if (err instanceof SlotConflictError) {
+        // Reconsulta em caso de corrida simultânea: se quem gravou foi este mesmo telefone, responde idempotente
+        const { agendamentos: agsRecentes } = await fetchAgendaWindow(repo, data, 2);
+        const mesmoAposCorrida = findExistingSameBooking(
+          agsRecentes,
+          telefone,
+          servico.id,
+          data,
+          horario
+        );
+        if (mesmoAposCorrida) {
+          const msgIdemp = formatAlreadyBookedMessage(
+            servico.nome,
+            mesmoAposCorrida.inicio,
+            mesmoAposCorrida.cliente_nome
+          );
+          ctx.confirmedActionReply = msgIdemp;
+          return {
+            sucesso: true,
+            ja_estava_agendado: true,
+            mensagem_confirmacao: msgIdemp,
+          };
+        }
+
         const proximos2 = findNearestAvailableSlots({
           requestedDate: data,
           requestedTime: horario,
@@ -705,6 +1005,7 @@ export interface ProcessMessageResult {
   pausedReason?: string;
   modelUsed?: string;
   usedFallback?: boolean;
+  postCommitError?: string;
 }
 
 const DEFAULT_FALLBACK_MODELS = ["gemini-3.8-flash", "gemini-3.5-flash-lite"];
@@ -802,14 +1103,22 @@ export async function processIncomingWhatsAppTurn(
     sleepMs = defaultSleepMs,
   } = opts;
 
+  const nomeInicialValido = sanitizeRealClientName(clienteNome);
   const [config, conversa, agendamentosCliente] = await Promise.all([
     repo.getConfiguracoes(),
-    repo.getOrCreateConversa(telefone, clienteNome),
+    repo.getOrCreateConversa(telefone, nomeInicialValido),
     repo.listAgendamentosAtivosPorTelefone(
       telefone,
       new Date(nowMs - 6 * 3600 * 1000).toISOString()
     ),
   ]);
+
+  let nomeConhecido =
+    sanitizeRealClientName(conversa.cliente_nome) || nomeInicialValido;
+  if (nomeInicialValido && !sanitizeRealClientName(conversa.cliente_nome)) {
+    await repo.updateClienteNomeConversa(telefone, nomeInicialValido);
+    nomeConhecido = nomeInicialValido;
+  }
 
   const historicoAnterior = [...conversa.historico];
 
@@ -817,7 +1126,7 @@ export async function processIncomingWhatsAppTurn(
   await repo.appendMensagemConversa(
     telefone,
     { role: "user", text: userText, ts: new Date(nowMs).toISOString() },
-    clienteNome
+    nomeConhecido
   );
 
   // 1. Verifica se a IA está pausada (globalmente, na conversa ou no agendamento ativo da cliente)
@@ -855,9 +1164,21 @@ export async function processIncomingWhatsAppTurn(
   const systemInstruction = buildSystemInstruction(
     config,
     servicosAtivos,
-    clienteNome || conversa.cliente_nome,
+    nomeConhecido,
     nowMs
   );
+
+  const toolCtx: ToolContext = {
+    repo,
+    config,
+    telefone,
+    clienteNome: nomeConhecido,
+    userText,
+    historicoAnterior,
+    nowMs,
+    confirmedActionReply: null,
+    postCommitError: null,
+  };
 
   // Monta histórico recente para manter contexto (ex: resposta à confirmação de data)
   const contents: GeminiContent[] = [];
@@ -881,142 +1202,150 @@ export async function processIncomingWhatsAppTurn(
   let finalReply = "";
   const maxToolIterations = 5;
 
-  for (let step = 0; step < maxToolIterations; step++) {
-    let stepData: {
-      candidates?: Array<{
-        content?: { role?: string; parts?: GeminiPart[] };
-      }>;
-    } | null = null;
-    let lastTransientError = "";
+  try {
+    for (let step = 0; step < maxToolIterations; step++) {
+      let stepData: {
+        candidates?: Array<{
+          content?: { role?: string; parts?: GeminiPart[] };
+        }>;
+      } | null = null;
+      let lastTransientError = "";
 
-    for (let mIdx = activeModelIdx; mIdx < modelChain.length; mIdx++) {
-      const candidateModel = modelChain[mIdx];
-      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${candidateModel}:generateContent`;
-      const generationConfig = buildGenerationConfigForModel(candidateModel);
+      for (let mIdx = activeModelIdx; mIdx < modelChain.length; mIdx++) {
+        const candidateModel = modelChain[mIdx];
+        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${candidateModel}:generateContent`;
+        const generationConfig = buildGenerationConfigForModel(candidateModel);
 
-      const switchedAfterToolCall =
-        modelThatProducedToolCalls !== null &&
-        modelThatProducedToolCalls !== candidateModel;
-      const effectiveContents = switchedAfterToolCall
-        ? adaptContentsForCrossModelSwitch(contents)
-        : contents;
+        const switchedAfterToolCall =
+          modelThatProducedToolCalls !== null &&
+          modelThatProducedToolCalls !== candidateModel;
+        const effectiveContents = switchedAfterToolCall
+          ? adaptContentsForCrossModelSwitch(contents)
+          : contents;
 
-      // No erro 503 faz 1 retry curto com jitter antes de cair para o próximo modelo; no 429 cai direto
-      const maxAttemptsForModel = 2;
-      let succeededOnThisModel = false;
+        // No erro 503 faz 1 retry curto com jitter antes de cair para o próximo modelo; no 429 cai direto
+        const maxAttemptsForModel = 2;
+        let succeededOnThisModel = false;
 
-      for (let attempt = 0; attempt < maxAttemptsForModel; attempt++) {
-        const resp = await fetchImpl(endpoint, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "x-goog-api-key": env.GEMINI_API_KEY,
-          },
-          body: JSON.stringify({
-            systemInstruction: {
-              parts: [{ text: systemInstruction }],
+        for (let attempt = 0; attempt < maxAttemptsForModel; attempt++) {
+          const resp = await fetchImpl(endpoint, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "x-goog-api-key": env.GEMINI_API_KEY,
             },
-            contents: effectiveContents,
-            tools: switchedAfterToolCall ? undefined : GEMINI_TOOLS_DECLARATION,
-            generationConfig,
-          }),
-        });
+            body: JSON.stringify({
+              systemInstruction: {
+                parts: [{ text: systemInstruction }],
+              },
+              contents: effectiveContents,
+              tools: switchedAfterToolCall ? undefined : GEMINI_TOOLS_DECLARATION,
+              generationConfig,
+            }),
+          });
 
-        if (resp.ok) {
-          stepData = (await resp.json()) as {
-            candidates?: Array<{
-              content?: { role?: string; parts?: GeminiPart[] };
-            }>;
-          };
-          activeModelIdx = mIdx;
-          lastModelUsed = candidateModel;
-          succeededOnThisModel = true;
+          if (resp.ok) {
+            stepData = (await resp.json()) as {
+              candidates?: Array<{
+                content?: { role?: string; parts?: GeminiPart[] };
+              }>;
+            };
+            activeModelIdx = mIdx;
+            lastModelUsed = candidateModel;
+            succeededOnThisModel = true;
+            break;
+          }
+
+          const errText = await resp.text();
+
+          // Regra dura: 400, 401, 403, 404 etc. são erros de configuração/requisição -> falha na hora sem fallback!
+          if (!FALLBACK_HTTP_STATUSES.has(resp.status)) {
+            throw new Error(
+              `Erro na API Gemini [${candidateModel}] (${resp.status}): ${errText}`
+            );
+          }
+
+          lastTransientError = `[${candidateModel} -> HTTP ${resp.status}] ${errText}`;
+          console.warn(
+            `[Gemini Retry/Fallback] modelo=${candidateModel} status=${resp.status} tentativa=${
+              attempt + 1
+            } telefone=${telefone}`
+          );
+
+          // Retry rápido apenas em 503 (sobrecarga momentânea); em 429 (cota/rate limit) já avança para o fallback
+          if (resp.status === 503 && attempt === 0) {
+            const delay = 900 + Math.floor(Math.random() * 350);
+            await sleepMs(delay);
+            continue;
+          }
+
           break;
         }
 
-        const errText = await resp.text();
-
-        // Regra dura: 400, 401, 403, 404 etc. são erros de configuração/requisição -> falha na hora sem fallback!
-        if (!FALLBACK_HTTP_STATUSES.has(resp.status)) {
-          throw new Error(
-            `Erro na API Gemini [${candidateModel}] (${resp.status}): ${errText}`
-          );
+        if (succeededOnThisModel) {
+          break;
         }
+      }
 
-        lastTransientError = `[${candidateModel} -> HTTP ${resp.status}] ${errText}`;
-        console.warn(
-          `[Gemini Retry/Fallback] modelo=${candidateModel} status=${resp.status} tentativa=${
-            attempt + 1
-          } telefone=${telefone}`
+      if (!stepData) {
+        throw new Error(
+          `Todos os modelos Gemini estão temporariamente indisponíveis (503/429): ${lastTransientError}`
         );
+      }
 
-        // Retry rápido apenas em 503 (sobrecarga momentânea); em 429 (cota/rate limit) já avança para o fallback
-        if (resp.status === 503 && attempt === 0) {
-          const delay = 900 + Math.floor(Math.random() * 350);
-          await sleepMs(delay);
-          continue;
-        }
-
+      const candidateParts = stepData.candidates?.[0]?.content?.parts ?? [];
+      if (candidateParts.length === 0) {
         break;
       }
 
-      if (succeededOnThisModel) {
+      const functionCalls = candidateParts.filter((p) => p.functionCall !== undefined);
+      if (functionCalls.length === 0) {
+        finalReply = candidateParts
+          .filter((p) => !p.thought)
+          .map((p) => p.text ?? "")
+          .join("")
+          .trim();
         break;
       }
+
+      // Preserva os parts exatos retornados pelo modelo (incluindo thoughtSignature)
+      modelThatProducedToolCalls = lastModelUsed;
+      contents.push({
+        role: "model",
+        parts: candidateParts,
+      });
+
+      const responseParts: GeminiPart[] = [];
+      for (const fcPart of functionCalls) {
+        const fc = fcPart.functionCall!;
+        const toolOutput = await executeAssistantTool(fc.name, fc.args ?? {}, toolCtx);
+        responseParts.push({
+          functionResponse: {
+            name: fc.name,
+            response: toolOutput,
+          },
+        });
+      }
+
+      contents.push({
+        role: "user",
+        parts: responseParts,
+      });
     }
-
-    if (!stepData) {
-      throw new Error(
-        `Todos os modelos Gemini estão temporariamente indisponíveis (503/429): ${lastTransientError}`
+  } catch (err) {
+    // Regra 3: Se o agendamento JÁ foi gravado neste turno e o Gemini falhou depois na geração da resposta,
+    // nunca esconder a confirmação nem devolver erro genérico — usa a confirmação determinística e loga o erro.
+    if (toolCtx.confirmedActionReply) {
+      const msgErro = err instanceof Error ? err.message : String(err);
+      toolCtx.postCommitError = msgErro;
+      console.error(
+        `[Gemini Post-Booking Error] Falha após gravar agendamento para ${telefone}; entregando confirmação garantida:`,
+        err
       );
+      finalReply = toolCtx.confirmedActionReply;
+    } else {
+      throw err;
     }
-
-    const candidateParts = stepData.candidates?.[0]?.content?.parts ?? [];
-    if (candidateParts.length === 0) {
-      break;
-    }
-
-    const functionCalls = candidateParts.filter((p) => p.functionCall !== undefined);
-    if (functionCalls.length === 0) {
-      finalReply = candidateParts
-        .filter((p) => !p.thought)
-        .map((p) => p.text ?? "")
-        .join("")
-        .trim();
-      break;
-    }
-
-    // Preserva os parts exatos retornados pelo modelo (incluindo thoughtSignature)
-    modelThatProducedToolCalls = lastModelUsed;
-    contents.push({
-      role: "model",
-      parts: candidateParts,
-    });
-
-    const responseParts: GeminiPart[] = [];
-    for (const fcPart of functionCalls) {
-      const fc = fcPart.functionCall!;
-      const toolOutput = await executeAssistantTool(fc.name, fc.args ?? {}, {
-        repo,
-        config,
-        telefone,
-        clienteNome: clienteNome || conversa.cliente_nome,
-        userText,
-        historicoAnterior,
-        nowMs,
-      });
-      responseParts.push({
-        functionResponse: {
-          name: fc.name,
-          response: toolOutput,
-        },
-      });
-    }
-
-    contents.push({
-      role: "user",
-      parts: responseParts,
-    });
   }
 
   const usedFallback = lastModelUsed !== primaryModel;
@@ -1025,31 +1354,41 @@ export async function processIncomingWhatsAppTurn(
   );
 
   if (!finalReply) {
-    // Fallback seguro: transfere para a dona em vez de inventar resposta
-    await repo.setIaAtivaTelefone(
-      telefone,
-      false,
-      "Assistente não conseguiu gerar resposta conclusiva"
-    );
-    finalReply = "Vou chamar a dona pra te ajudar nisso, tá?";
+    if (toolCtx.confirmedActionReply) {
+      finalReply = toolCtx.confirmedActionReply;
+    } else {
+      // Fallback seguro: transfere para a dona em vez de inventar resposta
+      await repo.setIaAtivaTelefone(
+        telefone,
+        false,
+        "Assistente não conseguiu gerar resposta conclusiva"
+      );
+      finalReply = "Vou chamar a dona pra te ajudar nisso, tá?";
+    }
   }
 
   if (config.usar_emoji === "nao") {
     finalReply = stripEmojis(finalReply);
   }
 
-  await repo.appendMensagemConversa(telefone, {
-    role: "assistant",
-    text: finalReply,
-    ts: new Date(nowMs).toISOString(),
-    modelo: lastModelUsed,
-    fallback: usedFallback,
-  });
+  // Ordem obrigatória: agendamento já gravado -> salva histórico da conversa -> só depois retorna para envio
+  await repo.appendMensagemConversa(
+    telefone,
+    {
+      role: "assistant",
+      text: finalReply,
+      ts: new Date(nowMs).toISOString(),
+      modelo: lastModelUsed,
+      fallback: usedFallback,
+    },
+    toolCtx.clienteNome || undefined
+  );
 
   return {
     shouldReply: true,
     replyText: finalReply,
     modelUsed: lastModelUsed,
     usedFallback,
+    postCommitError: toolCtx.postCommitError ?? undefined,
   };
 }
