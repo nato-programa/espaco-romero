@@ -1686,29 +1686,41 @@ body.is-logged .sidebar {
   }
 
   .day-kpi-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
     width: 100%;
   }
 
   .day-kpi-card {
-    flex: 1 1 160px;
-    min-width: 160px;
-    padding: 10px 12px;
+    min-width: 0;
+    width: 100%;
+    padding: 9px 10px;
+    gap: 8px;
+    align-items: center;
+  }
+
+  .day-kpi-card .kpi-icon {
+    width: 30px;
+    height: 30px;
+    font-size: 0.82rem;
+    border-radius: 8px;
+  }
+
+  .day-kpi-card .kpi-label {
+    font-size: 0.72rem;
+  }
+
+  .day-kpi-card .kpi-value {
+    font-size: 0.98rem;
+  }
+
+  .day-kpi-card .kpi-sub {
+    font-size: 0.68rem;
   }
 
   .ficha-menu {
     grid-template-columns: 1fr;
-  }
-}
-
-@media (max-width: 480px) {
-  .day-kpi-row {
-    flex-direction: column;
-    align-items: stretch;
-  }
-
-  .day-kpi-card {
-    width: 100%;
-    min-width: 0;
   }
 }
 
