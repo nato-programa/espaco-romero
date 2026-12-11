@@ -688,7 +688,9 @@ function renderAgenda(bundle) {
         }
       }
       renderedIds.add(ag.id);
-      container.appendChild(buildAppointmentCard(ag));
+      container.appendChild(
+        buildAppointmentCard(ag, { showDate: bundle.modo !== "dia" })
+      );
     }
   }
 
@@ -872,22 +874,40 @@ function buildSessionGroupCard(items) {
   return box;
 }
 
+function createMiniWhatsAppIcon() {
+  const svgNS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(svgNS, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("class", "ag-wa-ico");
+  const path = document.createElementNS(svgNS, "path");
+  path.setAttribute(
+    "d",
+    "M20.5 11.8a8.5 8.5 0 0 1-12.5 7.5L3.5 20.5l1.3-4.3a8.5 8.5 0 1 1 15.7-4.4z"
+  );
+  const phone = document.createElementNS(svgNS, "path");
+  phone.setAttribute(
+    "d",
+    "M9.4 8.9c-.2-.4-.4-.4-.7-.4h-.6c-.2 0-.5.1-.7.4-.3.3-1 1-1 2.4s1 2.7 1.2 2.9c.1.2 2 3.1 4.9 4.2 2.4.9 2.9.7 3.4.7.5-.1 1.7-.7 1.9-1.4.2-.7.2-1.2.2-1.4-.1-.1-.3-.2-.6-.4l-1.9-.9c-.3-.1-.5-.2-.7.1-.2.3-.8 1-.9 1.2-.2.2-.3.2-.6.1-.3-.1-1.2-.4-2.3-1.4-.9-.8-1.4-1.7-1.6-2-.2-.3 0-.4.1-.6.1-.1.3-.3.4-.5.1-.2.2-.3.3-.5.1-.2 0-.4 0-.5l-.9-2z"
+  );
+  svg.appendChild(path);
+  svg.appendChild(phone);
+  return svg;
+}
+
+function formatShortDateFromBR(dataBr) {
+  if (!dataBr || !dataBr.includes("/")) return dataBr || "";
+  const parts = dataBr.split("/");
+  return parts.length >= 2 ? `${parts[0]}/${parts[1]}` : dataBr;
+}
+
 function buildAppointmentCard(ag, opts = {}) {
+  const showDate = opts.showDate !== false;
   const card = document.createElement("div");
-  card.className = `agenda-item status-${ag.status}`;
+  card.className = `agenda-item ag-card status-${ag.status}`;
 
-  const left = document.createElement("div");
-
-  const topLine = document.createElement("div");
-  topLine.style.display = "flex";
-  topLine.style.alignItems = "center";
-  topLine.style.gap = "8px";
-  topLine.style.flexWrap = "wrap";
-
-  const timeEl = document.createElement("strong");
-  timeEl.style.fontSize = "1rem";
-  timeEl.textContent = `${ag.data_br} • ${ag.horario} – ${ag.horario_fim}`;
-  topLine.appendChild(timeEl);
+  const body = document.createElement("div");
+  body.className = "ag-body";
 
   const isPago = Boolean(
     ag.forma_pagamento &&
@@ -895,101 +915,144 @@ function buildAppointmentCard(ag, opts = {}) {
       ag.valor_pago_centavos !== undefined
   );
 
+  // Linha 1 (Topo): horário em destaque à esquerda (+ data curta quando não for o dia selecionado) e selo de status à direita
+  const topLine = document.createElement("div");
+  topLine.className = "ag-row-top";
+
+  const timeEl = document.createElement("span");
+  timeEl.className = "ag-time";
+  const shortDate = formatShortDateFromBR(ag.data_br);
+  timeEl.textContent = showDate && shortDate
+    ? `${shortDate} • ${ag.horario}–${ag.horario_fim}`
+    : `${ag.horario}–${ag.horario_fim}`;
+  topLine.appendChild(timeEl);
+
+  const badgesWrap = document.createElement("div");
+  badgesWrap.className = "ag-badges";
+
   const statusBadge = document.createElement("span");
-  statusBadge.className = `badge badge-${ag.status}`;
+  statusBadge.className = `badge badge-mini badge-${ag.status}`;
   statusBadge.textContent =
     ag.status === "confirmado"
       ? "Confirmado"
       : ag.status === "concluido"
       ? "Concluído"
       : "Cancelado";
-  topLine.appendChild(statusBadge);
+  badgesWrap.appendChild(statusBadge);
 
   if (ag.status === "concluido" && isPago) {
     const pagoBadge = document.createElement("span");
-    pagoBadge.className = "badge badge-pago";
+    pagoBadge.className = "badge badge-mini badge-pago";
     pagoBadge.textContent = `Pago — ${ag.forma_pagamento}`;
-    topLine.appendChild(pagoBadge);
+    badgesWrap.appendChild(pagoBadge);
   }
-
-  const originBadge = document.createElement("span");
-  originBadge.className = `badge badge-${ag.origem}`;
-  originBadge.textContent = ag.origem === "whatsapp" ? "WhatsApp" : "Site";
-  topLine.appendChild(originBadge);
 
   if (ag.override_bloqueio) {
     const ovBadge = document.createElement("span");
-    ovBadge.className = "badge badge-override";
+    ovBadge.className = "badge badge-mini badge-override";
     ovBadge.textContent = "Exceção de bloqueio";
-    topLine.appendChild(ovBadge);
+    badgesWrap.appendChild(ovBadge);
   }
 
   if (ag.serie_id) {
     const serBadge = document.createElement("span");
-    serBadge.className = "badge badge-recorrente";
+    serBadge.className = "badge badge-mini badge-recorrente";
     serBadge.textContent = "Série recorrente";
-    topLine.appendChild(serBadge);
+    badgesWrap.appendChild(serBadge);
   }
 
   if (ag.sessao_id) {
     const sesBadge = document.createElement("span");
-    sesBadge.className = "badge badge-sessao";
+    sesBadge.className = "badge badge-mini badge-sessao";
     const qtdSessao = opts.sessaoCount && opts.sessaoCount > 1 ? ` (${opts.sessaoCount} proc.)` : "";
     sesBadge.textContent = `Sessão${qtdSessao}`;
-    topLine.appendChild(sesBadge);
+    badgesWrap.appendChild(sesBadge);
   }
 
   if (!ag.ia_ativa) {
     const iaBadge = document.createElement("span");
-    iaBadge.className = "badge badge-warning";
+    iaBadge.className = "badge badge-mini badge-warning";
     iaBadge.textContent = "IA Pausada";
-    topLine.appendChild(iaBadge);
+    badgesWrap.appendChild(iaBadge);
   }
 
-  const srvLine = document.createElement("div");
-  srvLine.style.fontWeight = "600";
-  srvLine.style.marginTop = "4px";
+  topLine.appendChild(badgesWrap);
+
+  // Linha 2 (Principal): nome do serviço em negrito à esquerda, preço à direita na mesma linha
+  const mainLine = document.createElement("div");
+  mainLine.className = "ag-row-main";
+
+  const srvName = document.createElement("span");
+  srvName.className = "ag-service";
+  srvName.textContent = ag.servico_nome || "Serviço";
+
+  const priceEl = document.createElement("span");
+  priceEl.className = "ag-price";
   const valorExibido =
     ag.status === "concluido" && isPago && ag.valor_pago_formatado
       ? ag.valor_pago_centavos !== ag.preco_centavos
-        ? `${ag.valor_pago_formatado} (serviço: ${ag.preco_formatado})`
+        ? `${ag.valor_pago_formatado}`
         : ag.valor_pago_formatado
       : ag.preco_formatado;
-  srvLine.textContent = `${ag.servico_nome || "Serviço"} • ${valorExibido}`;
+  priceEl.textContent = valorExibido;
+  if (
+    ag.status === "concluido" &&
+    isPago &&
+    ag.valor_pago_centavos !== ag.preco_centavos &&
+    ag.preco_formatado
+  ) {
+    priceEl.title = `Valor do serviço: ${ag.preco_formatado}`;
+  }
 
+  mainLine.appendChild(srvName);
+  mainLine.appendChild(priceEl);
+
+  // Linha 3 (Cliente): inicial, nome da cliente, WhatsApp discreto com ícone e selo pequeno da origem
   const clientLine = document.createElement("div");
-  clientLine.style.fontSize = "0.92rem";
-  clientLine.style.marginTop = "2px";
-  const clientLabel = document.createElement("strong");
-  clientLabel.textContent = `Cliente: ${ag.cliente_nome}`;
-  clientLine.appendChild(clientLabel);
+  clientLine.className = "ag-row-client";
+
+  const dot = document.createElement("span");
+  dot.className = "ag-client-dot";
+  dot.textContent = (ag.cliente_nome || "C").trim().charAt(0).toUpperCase();
+  clientLine.appendChild(dot);
+
+  const clientName = document.createElement("span");
+  clientName.className = "ag-client-name";
+  clientName.textContent = ag.cliente_nome;
+  clientLine.appendChild(clientName);
 
   if (ag.cliente_telefone && ag.cliente_telefone !== "00000000000") {
-    const sep = document.createElement("span");
-    sep.style.color = "var(--text-muted)";
-    sep.textContent = " • ";
-    clientLine.appendChild(sep);
-
     const wa = document.createElement("a");
+    wa.className = "ag-client-wa";
     wa.href = `https://wa.me/${ag.cliente_telefone}`;
     wa.target = "_blank";
     wa.rel = "noopener";
-    wa.textContent = `WhatsApp (${ag.cliente_telefone})`;
+    wa.title = `Abrir WhatsApp (${ag.cliente_telefone})`;
+    wa.appendChild(createMiniWhatsAppIcon());
+    const telText = document.createElement("span");
+    telText.textContent = ag.cliente_telefone;
+    wa.appendChild(telText);
     clientLine.appendChild(wa);
   }
 
-  left.appendChild(topLine);
-  left.appendChild(srvLine);
-  left.appendChild(clientLine);
+  const originBadge = document.createElement("span");
+  originBadge.className = `badge badge-origin-mini badge-${ag.origem}`;
+  originBadge.textContent = ag.origem === "whatsapp" ? "WhatsApp" : "Site";
+  clientLine.appendChild(originBadge);
 
+  body.appendChild(topLine);
+  body.appendChild(mainLine);
+  body.appendChild(clientLine);
+
+  // Linha de ações compactas (em uma única linha no mobile e no desktop)
   const actions = document.createElement("div");
-  actions.className = "agenda-actions";
+  actions.className = "agenda-actions ag-actions";
 
   // Agendamento cancelado pode ser reativado; concluído NUNCA mostra Confirmar nem Concluir
   if (ag.status === "cancelado") {
     const btnConfirm = document.createElement("button");
     btnConfirm.type = "button";
-    btnConfirm.className = "btn btn-success btn-sm";
+    btnConfirm.className = "btn btn-success btn-ag";
     btnConfirm.textContent = "Confirmar";
     btnConfirm.addEventListener("click", () => patchAppointment(ag.id, { status: "confirmado" }));
     actions.appendChild(btnConfirm);
@@ -998,14 +1061,14 @@ function buildAppointmentCard(ag, opts = {}) {
   if (ag.status === "confirmado") {
     const btnDone = document.createElement("button");
     btnDone.type = "button";
-    btnDone.className = "btn btn-success btn-sm";
+    btnDone.className = "btn btn-success btn-ag";
     btnDone.textContent = "Concluir";
     btnDone.addEventListener("click", () => openPaymentModal(ag));
     actions.appendChild(btnDone);
   } else if (ag.status === "concluido" && !isPago) {
     const btnRegPag = document.createElement("button");
     btnRegPag.type = "button";
-    btnRegPag.className = "btn btn-primary btn-sm";
+    btnRegPag.className = "btn btn-primary btn-ag";
     btnRegPag.textContent = "Registrar pagamento";
     btnRegPag.addEventListener("click", () => openPaymentModal(ag));
     actions.appendChild(btnRegPag);
@@ -1013,7 +1076,7 @@ function buildAppointmentCard(ag, opts = {}) {
 
   const btnEdit = document.createElement("button");
   btnEdit.type = "button";
-  btnEdit.className = "btn btn-outline btn-sm";
+  btnEdit.className = "btn btn-outline btn-ag";
   btnEdit.textContent = "Editar";
   btnEdit.addEventListener("click", () => openAppointmentModal(ag));
   actions.appendChild(btnEdit);
@@ -1021,7 +1084,7 @@ function buildAppointmentCard(ag, opts = {}) {
   if (ag.status === "confirmado") {
     const btnToggleIa = document.createElement("button");
     btnToggleIa.type = "button";
-    btnToggleIa.className = ag.ia_ativa ? "btn btn-warning btn-sm" : "btn btn-outline btn-sm";
+    btnToggleIa.className = ag.ia_ativa ? "btn btn-warning btn-ag" : "btn btn-outline btn-ag";
     btnToggleIa.textContent = ag.ia_ativa ? "Pausar IA" : "Ativar IA";
     btnToggleIa.addEventListener("click", () =>
       patchAppointment(ag.id, { ia_ativa: !ag.ia_ativa })
@@ -1032,7 +1095,7 @@ function buildAppointmentCard(ag, opts = {}) {
   if (ag.status !== "cancelado") {
     const btnCancel = document.createElement("button");
     btnCancel.type = "button";
-    btnCancel.className = "btn btn-danger btn-sm";
+    btnCancel.className = "btn btn-danger btn-ag";
     btnCancel.textContent =
       ag.status === "concluido" && isPago ? "Cancelar / Estornar" : "Cancelar";
     btnCancel.addEventListener("click", () => cancelOrReverseAppointment(ag, isPago));
@@ -1042,13 +1105,13 @@ function buildAppointmentCard(ag, opts = {}) {
   if (ag.serie_id && ag.status === "confirmado") {
     const btnCancelSerie = document.createElement("button");
     btnCancelSerie.type = "button";
-    btnCancelSerie.className = "btn btn-outline btn-sm";
+    btnCancelSerie.className = "btn btn-outline btn-ag";
     btnCancelSerie.textContent = "Cancelar série";
     btnCancelSerie.addEventListener("click", () => cancelSeriesFuture(ag.serie_id));
     actions.appendChild(btnCancelSerie);
   }
 
-  card.appendChild(left);
+  card.appendChild(body);
   card.appendChild(actions);
   return card;
 }
