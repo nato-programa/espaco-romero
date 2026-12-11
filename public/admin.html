@@ -128,12 +128,25 @@
             </div>
 
             <div class="calendar-controls">
-              <button type="button" id="btn-modo-dia" class="cal-pill-btn active">Dia</button>
-              <button type="button" id="btn-modo-semana" class="cal-pill-btn">Semana</button>
-              <button type="button" id="btn-prev-date" class="cal-pill-btn" title="Período anterior">&larr;</button>
-              <input type="date" id="agenda-date" class="cal-date-input" aria-label="Escolher data" />
-              <button type="button" id="btn-next-date" class="cal-pill-btn" title="Próximo período">&rarr;</button>
-              <button type="button" id="btn-today" class="cal-pill-btn">Hoje</button>
+              <div class="cal-segmented" role="group" aria-label="Modo de visualização">
+                <button type="button" id="btn-modo-dia" class="cal-seg-btn active">Dia</button>
+                <button type="button" id="btn-modo-semana" class="cal-seg-btn">Semana</button>
+              </div>
+              <div class="cal-date-stepper">
+                <button type="button" id="btn-prev-date" class="cal-step-btn" title="Período anterior" aria-label="Período anterior">&larr;</button>
+                <input
+                  type="text"
+                  id="agenda-date"
+                  inputmode="numeric"
+                  maxlength="10"
+                  placeholder="dd/mm/aaaa"
+                  autocomplete="off"
+                  class="cal-date-input"
+                  aria-label="Escolher data"
+                />
+                <button type="button" id="btn-next-date" class="cal-step-btn" title="Próximo período" aria-label="Próximo período">&rarr;</button>
+              </div>
+              <button type="button" id="btn-today" class="cal-pill-btn cal-today-btn">Hoje</button>
             </div>
           </div>
 
@@ -229,11 +242,11 @@
             </div>
             <div class="field" style="margin-bottom: 0;">
               <label for="todos-data-inicio">De</label>
-              <input type="date" id="todos-data-inicio" />
+              <input type="text" id="todos-data-inicio" inputmode="numeric" maxlength="10" placeholder="dd/mm/aaaa" autocomplete="off" />
             </div>
             <div class="field" style="margin-bottom: 0;">
               <label for="todos-data-fim">Até</label>
-              <input type="date" id="todos-data-fim" />
+              <input type="text" id="todos-data-fim" inputmode="numeric" maxlength="10" placeholder="dd/mm/aaaa" autocomplete="off" />
             </div>
             <div class="field" style="margin-bottom: 0;">
               <label for="todos-servico">Serviço</label>
@@ -302,7 +315,7 @@
               </div>
               <div class="field">
                 <label for="bl-data">Data</label>
-                <input type="date" id="bl-data" required />
+                <input type="text" id="bl-data" inputmode="numeric" maxlength="10" placeholder="dd/mm/aaaa" autocomplete="off" required />
               </div>
               <div class="field" style="flex-direction: row; align-items: center; gap: 8px;">
                 <input type="checkbox" id="bl-dia-inteiro" style="width: auto;" />
@@ -425,7 +438,34 @@
 
           <div id="fin-periodo-banner" class="fin-periodo-banner"></div>
 
-          <div id="fin-resumo-formas" class="fin-summary-strip hidden"></div>
+          <div id="fin-resumo-cards" class="fin-trio-grid">
+            <button type="button" id="fin-card-entrada" class="fin-trio-card entrada" data-grupo="entrada">
+              <div class="fin-trio-top">
+                <span class="fin-trio-label">Entrada</span>
+                <span id="fin-qtd-entrada" class="fin-trio-qty">0</span>
+              </div>
+              <div id="fin-val-entrada" class="fin-trio-val">R$ 0,00</div>
+              <div class="fin-trio-hint">Ver detalhes</div>
+            </button>
+
+            <button type="button" id="fin-card-aguardando" class="fin-trio-card aguardando" data-grupo="aguardando">
+              <div class="fin-trio-top">
+                <span class="fin-trio-label">Aguardando</span>
+                <span id="fin-qtd-aguardando" class="fin-trio-qty">0</span>
+              </div>
+              <div id="fin-val-aguardando" class="fin-trio-val">R$ 0,00</div>
+              <div class="fin-trio-hint">Ver detalhes</div>
+            </button>
+
+            <button type="button" id="fin-card-saidas" class="fin-trio-card saidas" data-grupo="saidas">
+              <div class="fin-trio-top">
+                <span class="fin-trio-label">Saídas</span>
+                <span id="fin-qtd-saidas" class="fin-trio-qty">0</span>
+              </div>
+              <div id="fin-val-saidas" class="fin-trio-val">R$ 0,00</div>
+              <div class="fin-trio-hint">Ver detalhes</div>
+            </button>
+          </div>
 
           <div id="fin-count" class="fin-count-line"></div>
           <div id="fin-list" class="fin-list-compact"></div>
@@ -560,7 +600,7 @@
         <div class="form-grid">
           <div class="field">
             <label id="ag-data-label" for="ag-data">Data</label>
-            <input type="date" id="ag-data" required />
+            <input type="text" id="ag-data" inputmode="numeric" maxlength="10" placeholder="dd/mm/aaaa" autocomplete="off" required />
           </div>
           <div class="field">
             <label for="ag-horario">Horário</label>
@@ -606,7 +646,7 @@
             </div>
             <div class="field" style="margin-bottom: 8px;">
               <label for="ag-rec-data-fim">Ou data de término (opcional)</label>
-              <input type="date" id="ag-rec-data-fim" />
+              <input type="text" id="ag-rec-data-fim" inputmode="numeric" maxlength="10" placeholder="dd/mm/aaaa" autocomplete="off" />
             </div>
           </div>
           <div class="field" style="flex-direction: row; align-items: center; gap: 8px; margin-bottom: 10px;">
@@ -716,7 +756,7 @@
           </div>
           <div class="field" style="margin-bottom: 10px; max-width: 240px;">
             <label for="cli-edit-nascimento">Data de nascimento (opcional)</label>
-            <input type="date" id="cli-edit-nascimento" />
+            <input type="text" id="cli-edit-nascimento" inputmode="numeric" maxlength="10" placeholder="dd/mm/aaaa" autocomplete="off" />
           </div>
           <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
             <span style="font-size: 0.78rem; color: var(--text-muted);">
@@ -812,7 +852,7 @@
           </div>
           <div class="field">
             <label for="lanc-data">Data</label>
-            <input type="date" id="lanc-data" required />
+            <input type="text" id="lanc-data" inputmode="numeric" maxlength="10" placeholder="dd/mm/aaaa" autocomplete="off" required />
           </div>
         </div>
         <div class="field">
@@ -839,6 +879,22 @@
           <button type="submit" class="btn btn-primary">Salvar lançamento</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- Modal de Detalhamento do Resumo Financeiro (Entrada / Aguardando / Saídas) -->
+  <div id="modal-fin-detalhe" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <h2 id="fin-detalhe-titulo" class="section-title" style="font-family: Georgia, 'Times New Roman', serif; margin-bottom: 4px;">
+        Detalhamento
+      </h2>
+      <div id="fin-detalhe-subtitulo" style="font-size: 0.82rem; color: var(--text-muted); margin-bottom: 12px;"></div>
+      <div id="fin-detalhe-extra" class="fin-detalhe-extra hidden"></div>
+      <div id="fin-detalhe-lista" class="fin-detalhe-lista"></div>
+      <div id="fin-detalhe-total" class="fin-detalhe-total"></div>
+      <div style="display: flex; justify-content: flex-end; margin-top: 14px;">
+        <button type="button" id="btn-close-fin-detalhe" class="btn btn-primary btn-sm">Fechar</button>
+      </div>
     </div>
   </div>
 

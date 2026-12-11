@@ -3351,15 +3351,23 @@ Deno.test("36. Financeiro no estilo Tua Agenda: datas dd/mm/aaaa, resumo por for
       finHtml.includes('placeholder="dd/mm/aaaa"'),
     "Inputs do período devem usar máscara dd/mm/aaaa"
   );
-  assert(finHtml.includes('id="fin-resumo-formas"'), "Deve ter faixa de resumo por forma de pagamento");
+  assert(
+    finHtml.includes('id="fin-resumo-cards"') &&
+      finHtml.includes('id="fin-card-entrada"') &&
+      finHtml.includes('id="fin-card-aguardando"') &&
+      finHtml.includes('id="fin-card-saidas"') &&
+      !finHtml.includes('id="fin-resumo-formas"'),
+    "Topo do Financeiro deve mostrar os 3 cards: Entrada, Aguardando e Saídas (e não mais um card por forma de pagamento)"
+  );
   assert(finHtml.includes('class="fin-totals-sticky"'), "Totais devem ficar na faixa compacta fixa");
   assert(
-    adminJs.includes("renderFinanceiroResumoFormas") &&
+    adminJs.includes("renderFinanceiroTrioCards") &&
+      adminJs.includes("openFinanceiroDetalheModal") &&
       adminJs.includes("parseDateBRToYMD") &&
       adminJs.includes("fin-item-compact") &&
       adminJs.includes('setAttribute("aria-label", "Editar")') &&
       adminJs.includes('setAttribute("aria-label", "Excluir")'),
-    "admin.js deve renderizar resumo por forma, itens compactos com Editar/Excluir e datas dd/mm/aaaa"
+    "admin.js deve renderizar os 3 cards do resumo, pop-up detalhado, itens compactos com Editar/Excluir e datas dd/mm/aaaa"
   );
   assert(
     stylesCss.includes(".fin-totals-sticky") &&
@@ -3367,4 +3375,101 @@ Deno.test("36. Financeiro no estilo Tua Agenda: datas dd/mm/aaaa, resumo por for
       stylesCss.includes("grid-template-columns: repeat(3, 1fr)"),
     "CSS deve manter os 3 totais lado a lado e sempre visíveis com position: sticky"
   );
+});
+
+Deno.test("37. Navegação do calendário organizada (Dia|Semana, setas+data, Hoje integrados) e datas sempre em dd/mm/aaaa", async () => {
+  const readFileBytes = (Deno as unknown as { readFile(path: string): Promise<Uint8Array> }).readFile;
+  const adminHtml = new TextDecoder().decode(await readFileBytes("./public/admin.html"));
+  const adminJs = new TextDecoder().decode(await readFileBytes("./public/admin.js"));
+  const stylesCss = new TextDecoder().decode(await readFileBytes("./public/styles.css"));
+
+  // Controles do calendário agrupados em controle segmentado + stepper de data + Hoje
+  assert(
+    adminHtml.includes('class="cal-segmented"') &&
+      adminHtml.includes('id="btn-modo-dia" class="cal-seg-btn active"') &&
+      adminHtml.includes('id="btn-modo-semana" class="cal-seg-btn"'),
+    "Dia e Semana devem formar um controle segmentado único"
+  );
+  assert(
+    adminHtml.includes('class="cal-date-stepper"') &&
+      adminHtml.includes('id="btn-prev-date"') &&
+      adminHtml.includes('id="agenda-date"') &&
+      adminHtml.includes('id="btn-next-date"') &&
+      adminHtml.includes('id="btn-today" class="cal-pill-btn cal-today-btn"'),
+    "Setas, data e Hoje devem ficar integrados no mesmo grupo de controles"
+  );
+  assert(
+    stylesCss.includes(".calendar-controls") && stylesCss.includes("flex-wrap: nowrap"),
+    "Controles do calendário não devem quebrar 'Hoje' sozinho em outra linha"
+  );
+
+  // Nenhum <input type="date"> no painel (evita mm/dd/aaaa em navegadores EN)
+  assert(
+    !adminHtml.includes('type="date"'),
+    "Todos os campos de data do painel devem usar dd/mm/aaaa, sem input type='date' nativo"
+  );
+  assert(
+    adminJs.includes('formatDateBRFromYMD(state.dataRef)') &&
+      adminJs.includes('applyAgendaDateInput'),
+    "Campo de data do calendário deve exibir e interpretar dd/mm/aaaa (ex: 22/12/2026)"
+  );
+});
+
+Deno.test("38. Financeiro: pop-up detalhado por forma de pagamento em Entrada, Aguardando e Saídas", async () => {
+  const readFileBytes = (Deno as unknown as { readFile(path: string): Promise<Uint8Array> }).readFile;
+  const adminHtml = new TextDecoder().decode(await readFileBytes("./public/admin.html"));
+  const adminJs = new TextDecoder().decode(await readFileBytes("./public/admin.js"));
+
+  assert(
+    adminHtml.includes('id="modal-fin-detalhe"') &&
+      adminHtml.includes('id="btn-close-fin-detalhe"') &&
+      adminHtml.includes('id="fin-detalhe-lista"'),
+    "Deve existir modal de detalhamento do resumo financeiro com botão Fechar"
+  );
+  for (const forma of [
+    "Pix",
+    "Dinheiro",
+    "Cartão de crédito",
+    "Cartão de débito",
+    "Transferência",
+    "Sem pagamento",
+  ]) {
+    assert(
+      adminJs.includes(`"${forma}"`),
+      `Pop-up de detalhamento deve distinguir a forma '${forma}'`
+    );
+  }
+  assert(
+    adminJs.includes("filterLancamentosPorGrupo") &&
+      adminJs.includes('grupo === "entrada"') &&
+      adminJs.includes('grupo === "aguardando"') &&
+      adminJs.includes('grupo === "saidas"'),
+    "Deve separar corretamente Entrada (receitas pagas), Aguardando (receitas não pagas) e Saídas (despesas)"
+  );
+});
+
+Deno.test("39. Telefone no padrão brasileiro sem código 55 e link WhatsApp preservando número completo", async () => {
+  const readFileBytes = (Deno as unknown as { readFile(path: string): Promise<Uint8Array> }).readFile;
+  const adminJs = new TextDecoder().decode(await readFileBytes("./public/admin.js"));
+
+  // Extrai e executa formatPhoneBR e whatsappDigits diretamente do admin.js
+  const fnPhoneMatch = adminJs.match(/function formatPhoneBR\(raw\) \{[\s\S]*?\n\}/);
+  const fnWaMatch = adminJs.match(/function whatsappDigits\(raw\) \{[\s\S]*?\n\}/);
+  assert(fnPhoneMatch && fnWaMatch, "Funções formatPhoneBR e whatsappDigits devem existir em admin.js");
+
+  const formatPhoneBR = new Function(`${fnPhoneMatch[0]}; return formatPhoneBR;`)() as (v: string) => string;
+  const whatsappDigits = new Function(`${fnWaMatch[0]}; return whatsappDigits;`)() as (v: string) => string;
+
+  assertEquals(formatPhoneBR("5514976043306"), "(14) 97604-3306");
+  assertEquals(formatPhoneBR("5514991636241"), "(14) 99163-6241");
+  assertEquals(formatPhoneBR("551434331234"), "(14) 3433-1234");
+  assertEquals(formatPhoneBR("14991636241"), "(14) 99163-6241");
+  assertEquals(whatsappDigits("5514991636241"), "5514991636241");
+  assertEquals(whatsappDigits("14991636241"), "5514991636241");
+
+  // Verifica que Agenda/Todos, Clientes e Ficha usam formatPhoneBR na exibição e whatsappDigits no link
+  assert(adminJs.includes("telText.textContent = formatPhoneBR(ag.cliente_telefone)"));
+  assert(adminJs.includes("`Telefone: ${formatPhoneBR(c.telefone)}`"));
+  assert(adminJs.includes("`https://wa.me/${whatsappDigits(ag.cliente_telefone)}`"));
+  assert(adminJs.includes("`https://wa.me/${whatsappDigits(c.telefone)}`"));
 });

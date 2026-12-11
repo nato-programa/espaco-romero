@@ -46,6 +46,8 @@ const state = {
   editingSerieId: null,
   fichaClienteAtual: null,
   recPreviaOk: false,
+  finLancamentos: [],
+  finPeriodoLabel: "",
 };
 
 const elToast = document.getElementById("toast-banner");
@@ -86,6 +88,86 @@ function formatBRL(centavos) {
     .replace(/\B(?=(\d{3})+(?!\d))/g, ".");
   return num < 0 ? `-R$ ${formatted}` : `R$ ${formatted}`;
 }
+
+function formatPhoneBR(raw) {
+  const original = String(raw || "").trim();
+  if (!original) return "";
+  let digits = original.replace(/\D/g, "");
+  if (digits.startsWith("55") && (digits.length === 12 || digits.length === 13)) {
+    digits = digits.slice(2);
+  }
+  if (digits.length === 11) {
+    return `(${digits.slice(0, 2)}) ${digits.slice(2, 7)}-${digits.slice(7)}`;
+  }
+  if (digits.length === 10) {
+    return `(${digits.slice(0, 2)}) ${digits.slice(2, 6)}-${digits.slice(6)}`;
+  }
+  return original;
+}
+
+function whatsappDigits(raw) {
+  const digits = String(raw || "").replace(/\D/g, "");
+  if (!digits) return "";
+  if (digits.length === 10 || digits.length === 11) return `55${digits}`;
+  return digits;
+}
+
+function normalizePhoneSearchQuery(q) {
+  const trimmed = String(q || "").trim();
+  if (!trimmed) return "";
+  // Se digitou apenas números e caracteres de máscara telefônica (ex: "(14) 99163-6241"), envia só dígitos
+  if (/\d/.test(trimmed) && !/[a-zA-ZÀ-ÿ]/.test(trimmed)) {
+    return trimmed.replace(/\D/g, "");
+  }
+  return trimmed;
+}
+
+function maskDateInputBR(raw) {
+  const digits = String(raw || "").replace(/\D/g, "").slice(0, 8);
+  if (digits.length <= 2) return digits;
+  if (digits.length <= 4) return `${digits.slice(0, 2)}/${digits.slice(2)}`;
+  return `${digits.slice(0, 2)}/${digits.slice(2, 4)}/${digits.slice(4)}`;
+}
+
+function parseDateBRToYMD(val) {
+  const s = String(val || "").trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(s);
+  if (!m) return null;
+  const dd = Number(m[1]);
+  const mm = Number(m[2]);
+  const yyyy = Number(m[3]);
+  if (mm < 1 || mm > 12 || dd < 1 || dd > 31) return null;
+  const dt = new Date(Date.UTC(yyyy, mm - 1, dd));
+  if (
+    dt.getUTCFullYear() !== yyyy ||
+    dt.getUTCMonth() !== mm - 1 ||
+    dt.getUTCDate() !== dd
+  ) {
+    return null;
+  }
+  return `${yyyy}-${String(mm).padStart(2, "0")}-${String(dd).padStart(2, "0")}`;
+}
+
+function attachDateBRMask(inputEl) {
+  if (!inputEl) return;
+  inputEl.addEventListener("input", () => {
+    inputEl.value = maskDateInputBR(inputEl.value);
+  });
+}
+
+[
+  "agenda-date",
+  "todos-data-inicio",
+  "todos-data-fim",
+  "bl-data",
+  "fin-data-inicio",
+  "fin-data-fim",
+  "ag-data",
+  "ag-rec-data-fim",
+  "cli-edit-nascimento",
+  "lanc-data",
+].forEach((id) => attachDateBRMask(document.getElementById(id)));
 
 async function apiFetch(path, options = {}) {
   const headers = {
@@ -150,8 +232,8 @@ async function enterAdmin() {
   if (!state.dataRef) {
     state.dataRef = todaySaoPauloYMD();
   }
-  document.getElementById("agenda-date").value = state.dataRef;
-  document.getElementById("bl-data").value = state.dataRef;
+  document.getElementById("agenda-date").value = formatDateBRFromYMD(state.dataRef);
+  document.getElementById("bl-data").value = formatDateBRFromYMD(state.dataRef);
 
   await refreshAgendaBundle();
 }
@@ -369,10 +451,10 @@ function renderPausedClientsAlert() {
     const info = document.createElement("div");
     info.style.fontSize = "0.88rem";
     const strong = document.createElement("strong");
-    strong.textContent = c.cliente_nome || c.telefone;
+    strong.textContent = c.cliente_nome || formatPhoneBR(c.telefone);
     info.appendChild(strong);
     const spanMotivo = document.createElement("span");
-    spanMotivo.textContent = ` (${c.telefone}) — ${c.motivo_pausa || "Aguardando atendimento humano"}`;
+    spanMotivo.textContent = ` (${formatPhoneBR(c.telefone)}) — ${c.motivo_pausa || "Aguardando atendimento humano"}`;
     info.appendChild(spanMotivo);
 
     const actions = document.createElement("div");
@@ -380,7 +462,7 @@ function renderPausedClientsAlert() {
     actions.style.gap = "6px";
 
     const waLink = document.createElement("a");
-    waLink.href = `https://wa.me/${c.telefone}`;
+    waLink.href = `https://wa.me/${whatsappDigits(c.telefone)}`;
     waLink.target = "_blank";
     waLink.rel = "noopener";
     waLink.className = "btn btn-outline btn-sm";
@@ -444,44 +526,60 @@ document.getElementById("btn-cal-next").addEventListener("click", () => {
 
 document.getElementById("btn-modo-dia").addEventListener("click", () => {
   state.modo = "dia";
-  document.getElementById("btn-modo-dia").className = "cal-pill-btn active";
-  document.getElementById("btn-modo-semana").className = "cal-pill-btn";
+  document.getElementById("btn-modo-dia").className = "cal-seg-btn active";
+  document.getElementById("btn-modo-semana").className = "cal-seg-btn";
   refreshAgendaBundle();
 });
 
 document.getElementById("btn-modo-semana").addEventListener("click", () => {
   state.modo = "semana";
-  document.getElementById("btn-modo-semana").className = "cal-pill-btn active";
-  document.getElementById("btn-modo-dia").className = "cal-pill-btn";
+  document.getElementById("btn-modo-semana").className = "cal-seg-btn active";
+  document.getElementById("btn-modo-dia").className = "cal-seg-btn";
   refreshAgendaBundle();
 });
 
 document.getElementById("btn-prev-date").addEventListener("click", () => {
   state.dataRef = addDaysYMD(state.dataRef, state.modo === "semana" ? -7 : -1);
-  document.getElementById("agenda-date").value = state.dataRef;
+  document.getElementById("agenda-date").value = formatDateBRFromYMD(state.dataRef);
   syncCalendarMonthToDateRef();
   refreshAgendaBundle();
 });
 
 document.getElementById("btn-next-date").addEventListener("click", () => {
   state.dataRef = addDaysYMD(state.dataRef, state.modo === "semana" ? 7 : 1);
-  document.getElementById("agenda-date").value = state.dataRef;
+  document.getElementById("agenda-date").value = formatDateBRFromYMD(state.dataRef);
   syncCalendarMonthToDateRef();
   refreshAgendaBundle();
 });
 
 document.getElementById("btn-today").addEventListener("click", () => {
   state.dataRef = todaySaoPauloYMD();
-  document.getElementById("agenda-date").value = state.dataRef;
+  document.getElementById("agenda-date").value = formatDateBRFromYMD(state.dataRef);
   syncCalendarMonthToDateRef();
   refreshAgendaBundle();
 });
 
-document.getElementById("agenda-date").addEventListener("change", (e) => {
-  if (!e.target.value) return;
-  state.dataRef = e.target.value;
+function applyAgendaDateInput(rawVal) {
+  const ymd = parseDateBRToYMD(rawVal);
+  if (!ymd) {
+    document.getElementById("agenda-date").value = formatDateBRFromYMD(state.dataRef);
+    return;
+  }
+  state.dataRef = ymd;
+  document.getElementById("agenda-date").value = formatDateBRFromYMD(ymd);
   syncCalendarMonthToDateRef();
   refreshAgendaBundle();
+}
+
+document.getElementById("agenda-date").addEventListener("change", (e) => {
+  applyAgendaDateInput(e.target.value);
+});
+
+document.getElementById("agenda-date").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    applyAgendaDateInput(e.target.value);
+  }
 });
 
 document.getElementById("btn-toggle-revenue").addEventListener("click", () => {
@@ -586,7 +684,7 @@ function renderMonthlyCalendar() {
 
     btn.addEventListener("click", () => {
       state.dataRef = cellYMD;
-      document.getElementById("agenda-date").value = cellYMD;
+      document.getElementById("agenda-date").value = formatDateBRFromYMD(cellYMD);
       if (isOtherMonth) {
         state.calYear = cy;
         state.calMonth = cm;
@@ -785,10 +883,10 @@ function buildSessionGroupCard(items) {
     clientLine.appendChild(sep);
 
     const wa = document.createElement("a");
-    wa.href = `https://wa.me/${first.cliente_telefone}`;
+    wa.href = `https://wa.me/${whatsappDigits(first.cliente_telefone)}`;
     wa.target = "_blank";
     wa.rel = "noopener";
-    wa.textContent = `WhatsApp (${first.cliente_telefone})`;
+    wa.textContent = `WhatsApp (${formatPhoneBR(first.cliente_telefone)})`;
     clientLine.appendChild(wa);
   }
 
@@ -1028,13 +1126,13 @@ function buildAppointmentCard(ag, opts = {}) {
   if (ag.cliente_telefone && ag.cliente_telefone !== "00000000000") {
     const wa = document.createElement("a");
     wa.className = "ag-client-wa";
-    wa.href = `https://wa.me/${ag.cliente_telefone}`;
+    wa.href = `https://wa.me/${whatsappDigits(ag.cliente_telefone)}`;
     wa.target = "_blank";
     wa.rel = "noopener";
-    wa.title = `Abrir WhatsApp (${ag.cliente_telefone})`;
+    wa.title = `Abrir WhatsApp (${formatPhoneBR(ag.cliente_telefone)})`;
     wa.appendChild(createMiniWhatsAppIcon());
     const telText = document.createElement("span");
-    telText.textContent = ag.cliente_telefone;
+    telText.textContent = formatPhoneBR(ag.cliente_telefone);
     wa.appendChild(telText);
     clientLine.appendChild(wa);
   }
@@ -1318,7 +1416,9 @@ function syncUnifiedRecurrenceUI() {
 
 function buildUnifiedRecurringPayload() {
   const numVal = document.getElementById("ag-rec-num-ocorrencias").value;
-  const fimVal = document.getElementById("ag-rec-data-fim").value;
+  const fimRaw = document.getElementById("ag-rec-data-fim").value.trim();
+  const fimVal = fimRaw ? parseDateBRToYMD(fimRaw) : null;
+  const dataInicioYMD = parseDateBRToYMD(document.getElementById("ag-data").value);
   return {
     cliente_nome: document.getElementById("ag-cliente-nome").value.trim(),
     cliente_telefone: document.getElementById("ag-cliente-telefone").value.trim(),
@@ -1326,7 +1426,7 @@ function buildUnifiedRecurringPayload() {
     dia_semana: Number(document.getElementById("ag-rec-dia-semana").value),
     horario: document.getElementById("ag-horario").value,
     frequencia: document.getElementById("ag-rec-frequencia").value,
-    data_inicio: document.getElementById("ag-data").value,
+    data_inicio: dataInicioYMD || state.dataRef,
     num_ocorrencias: fimVal ? undefined : Number(numVal || 4),
     data_fim: fimVal || undefined,
     override_bloqueio: document.getElementById("ag-rec-override").checked,
@@ -1374,17 +1474,18 @@ async function fetchUnifiedRecurringPreview() {
 }
 
 document.getElementById("ag-recorrente-ativo").addEventListener("change", () => {
-  const dataVal = document.getElementById("ag-data").value;
-  if (document.getElementById("ag-recorrente-ativo").checked && dataVal) {
-    document.getElementById("ag-rec-dia-semana").value = String(weekdayFromYMD(dataVal));
+  const dataYmd = parseDateBRToYMD(document.getElementById("ag-data").value);
+  if (document.getElementById("ag-recorrente-ativo").checked && dataYmd) {
+    document.getElementById("ag-rec-dia-semana").value = String(weekdayFromYMD(dataYmd));
   }
   invalidateUnifiedRecurringPreview();
   syncUnifiedRecurrenceUI();
 });
 
 document.getElementById("ag-data").addEventListener("change", (e) => {
-  if (e.target.value) {
-    document.getElementById("ag-rec-dia-semana").value = String(weekdayFromYMD(e.target.value));
+  const dataYmd = parseDateBRToYMD(e.target.value);
+  if (dataYmd) {
+    document.getElementById("ag-rec-dia-semana").value = String(weekdayFromYMD(dataYmd));
   }
   invalidateUnifiedRecurringPreview();
 });
@@ -1426,7 +1527,7 @@ function openAppointmentModal(ag = null, prefill = null) {
     document.getElementById("ag-cliente-nome").value = ag.cliente_nome;
     document.getElementById("ag-cliente-telefone").value = ag.cliente_telefone;
     document.getElementById("ag-servico").value = String(ag.servico_id);
-    document.getElementById("ag-data").value = ag.data;
+    document.getElementById("ag-data").value = formatDateBRFromYMD(ag.data);
     document.getElementById("ag-horario").value = ag.horario;
     document.getElementById("ag-status").value = ag.status;
     document.getElementById("ag-ia-ativa").value = String(ag.ia_ativa);
@@ -1444,7 +1545,7 @@ function openAppointmentModal(ag = null, prefill = null) {
     document.getElementById("ag-cliente-nome").value = prefill?.cliente_nome || "";
     document.getElementById("ag-cliente-telefone").value = prefill?.cliente_telefone || "";
     const dataInicial = state.dataRef || todaySaoPauloYMD();
-    document.getElementById("ag-data").value = dataInicial;
+    document.getElementById("ag-data").value = formatDateBRFromYMD(dataInicial);
     document.getElementById("ag-horario").value = "14:00";
     document.getElementById("ag-rec-frequencia").value = "semanal";
     document.getElementById("ag-rec-dia-semana").value = String(weekdayFromYMD(dataInicial));
@@ -1517,11 +1618,16 @@ async function submitAppointmentModal(overrideBloqueio = false) {
   }
 
   const servicoPrincipal = Number(document.getElementById("ag-servico").value);
+  const agDataYmd = parseDateBRToYMD(document.getElementById("ag-data").value);
+  if (!agDataYmd) {
+    showToast("Informe a data no formato dd/mm/aaaa (ex: 22/12/2026).", "error");
+    return;
+  }
   const payload = {
     cliente_nome: document.getElementById("ag-cliente-nome").value.trim(),
     cliente_telefone: document.getElementById("ag-cliente-telefone").value.trim(),
     servico_id: servicoPrincipal,
-    data: document.getElementById("ag-data").value,
+    data: agDataYmd,
     horario: document.getElementById("ag-horario").value,
     override_bloqueio: overrideBloqueio,
   };
@@ -1583,11 +1689,17 @@ document.getElementById("form-bloqueio").addEventListener("submit", async (e) =>
   const motivo = detalhe ? `${motivoBase} (${detalhe})` : motivoBase;
   const diaInteiro = document.getElementById("bl-dia-inteiro").checked;
 
+  const blDataYmd = parseDateBRToYMD(document.getElementById("bl-data").value);
+  if (!blDataYmd) {
+    showToast("Informe a data do bloqueio no formato dd/mm/aaaa.", "error");
+    return;
+  }
+
   try {
     await apiFetch("/api/admin/bloqueios", {
       method: "POST",
       body: JSON.stringify({
-        data_inicio: document.getElementById("bl-data").value,
+        data_inicio: blDataYmd,
         dia_inteiro: diaInteiro,
         hora_inicio: document.getElementById("bl-inicio").value,
         hora_fim: document.getElementById("bl-fim").value,
@@ -1921,7 +2033,7 @@ async function loadConversas() {
       const left = document.createElement("div");
       const title = document.createElement("div");
       title.style.fontWeight = "700";
-      title.textContent = `${c.cliente_nome || "Cliente"} (${c.telefone})`;
+      title.textContent = `${c.cliente_nome || "Cliente"} (${formatPhoneBR(c.telefone)})`;
       left.appendChild(title);
 
       const lastMsg = c.historico?.[c.historico.length - 1];
@@ -1992,9 +2104,15 @@ async function loadTodosAgendamentos() {
 
   try {
     const params = new URLSearchParams();
-    const di = document.getElementById("todos-data-inicio").value;
-    const df = document.getElementById("todos-data-fim").value;
-    const cli = document.getElementById("todos-cliente").value.trim();
+    const diRaw = document.getElementById("todos-data-inicio").value.trim();
+    const dfRaw = document.getElementById("todos-data-fim").value.trim();
+    const di = diRaw ? parseDateBRToYMD(diRaw) : null;
+    const df = dfRaw ? parseDateBRToYMD(dfRaw) : null;
+    if ((diRaw && !di) || (dfRaw && !df)) {
+      showToast("Informe as datas do filtro no formato dd/mm/aaaa.", "error");
+      return;
+    }
+    const cli = normalizePhoneSearchQuery(document.getElementById("todos-cliente").value);
     const srv = document.getElementById("todos-servico").value;
     const st = document.getElementById("todos-status").value;
 
@@ -2065,10 +2183,11 @@ async function loadClientes(buscaOverride = null) {
   if (!container) return;
 
   try {
-    const busca =
+    const buscaRaw =
       buscaOverride !== null
         ? buscaOverride
         : document.getElementById("clientes-busca").value.trim();
+    const busca = normalizePhoneSearchQuery(buscaRaw);
     const params = new URLSearchParams();
     if (busca) params.set("busca", busca);
 
@@ -2124,7 +2243,7 @@ async function loadClientes(buscaOverride = null) {
       telLine.style.fontSize = "0.86rem";
       telLine.style.color = "var(--text-muted)";
       const telSpan = document.createElement("span");
-      telSpan.textContent = `Telefone: ${c.telefone}`;
+      telSpan.textContent = `Telefone: ${formatPhoneBR(c.telefone)}`;
       telLine.appendChild(telSpan);
 
       if (c.telefone && c.telefone !== "00000000000") {
@@ -2133,7 +2252,7 @@ async function loadClientes(buscaOverride = null) {
         telLine.appendChild(sep);
 
         const wa = document.createElement("a");
-        wa.href = `https://wa.me/${c.telefone}`;
+        wa.href = `https://wa.me/${whatsappDigits(c.telefone)}`;
         wa.target = "_blank";
         wa.rel = "noopener";
         wa.textContent = "WhatsApp";
@@ -2194,14 +2313,14 @@ async function openClienteFicha(clienteId, opts = {}) {
     const contactEl = document.getElementById("cli-ficha-contact");
     contactEl.innerHTML = "";
     const phoneTxt = document.createElement("span");
-    phoneTxt.textContent = `Telefone: ${c.telefone}`;
+    phoneTxt.textContent = `Telefone: ${formatPhoneBR(c.telefone)}`;
     contactEl.appendChild(phoneTxt);
     if (c.telefone && c.telefone !== "00000000000") {
       const sep = document.createElement("span");
       sep.textContent = " • ";
       contactEl.appendChild(sep);
       const wa = document.createElement("a");
-      wa.href = `https://wa.me/${c.telefone}`;
+      wa.href = `https://wa.me/${whatsappDigits(c.telefone)}`;
       wa.target = "_blank";
       wa.rel = "noopener";
       wa.style.fontWeight = "600";
@@ -2221,7 +2340,9 @@ async function openClienteFicha(clienteId, opts = {}) {
     document.getElementById("cli-edit-id").value = String(c.id);
     document.getElementById("cli-edit-nome").value = c.nome;
     document.getElementById("cli-edit-telefone").value = c.telefone;
-    document.getElementById("cli-edit-nascimento").value = c.data_nascimento || "";
+    document.getElementById("cli-edit-nascimento").value = c.data_nascimento
+      ? formatDateBRFromYMD(c.data_nascimento)
+      : "";
     document.getElementById("cli-anotacoes-texto").value = c.anotacoes || "";
 
     const blkLabel = document.getElementById("cli-bloquear-label");
@@ -2395,7 +2516,12 @@ document.getElementById("form-editar-cliente").addEventListener("submit", async 
   const id = Number(document.getElementById("cli-edit-id").value);
   const nome = document.getElementById("cli-edit-nome").value.trim();
   const telefone = document.getElementById("cli-edit-telefone").value.trim();
-  const dataNasc = document.getElementById("cli-edit-nascimento").value || null;
+  const dataNascRaw = document.getElementById("cli-edit-nascimento").value.trim();
+  const dataNasc = dataNascRaw ? parseDateBRToYMD(dataNascRaw) : null;
+  if (dataNascRaw && !dataNasc) {
+    showToast("Informe a data de nascimento no formato dd/mm/aaaa.", "error");
+    return;
+  }
   try {
     await apiFetch(`/api/admin/clientes/${id}`, {
       method: "PATCH",
@@ -2556,43 +2682,6 @@ function getCurrentMonthBoundsYMD() {
   };
 }
 
-function maskDateInputBR(raw) {
-  const digits = String(raw || "").replace(/\D/g, "").slice(0, 8);
-  if (digits.length <= 2) return digits;
-  if (digits.length <= 4) return `${digits.slice(0, 2)}/${digits.slice(2)}`;
-  return `${digits.slice(0, 2)}/${digits.slice(2, 4)}/${digits.slice(4)}`;
-}
-
-function parseDateBRToYMD(val) {
-  const s = String(val || "").trim();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
-  const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(s);
-  if (!m) return null;
-  const dd = Number(m[1]);
-  const mm = Number(m[2]);
-  const yyyy = Number(m[3]);
-  if (mm < 1 || mm > 12 || dd < 1 || dd > 31) return null;
-  const dt = new Date(Date.UTC(yyyy, mm - 1, dd));
-  if (
-    dt.getUTCFullYear() !== yyyy ||
-    dt.getUTCMonth() !== mm - 1 ||
-    dt.getUTCDate() !== dd
-  ) {
-    return null;
-  }
-  return `${yyyy}-${String(mm).padStart(2, "0")}-${String(dd).padStart(2, "0")}`;
-}
-
-function attachDateBRMask(inputEl) {
-  if (!inputEl) return;
-  inputEl.addEventListener("input", () => {
-    inputEl.value = maskDateInputBR(inputEl.value);
-  });
-}
-
-attachDateBRMask(document.getElementById("fin-data-inicio"));
-attachDateBRMask(document.getElementById("fin-data-fim"));
-
 function createFinSvgIcon(kind) {
   const svgNS = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(svgNS, "svg");
@@ -2629,91 +2718,144 @@ function ensureFinanceiroDefaultPeriod() {
   }
 }
 
-function renderFinanceiroResumoFormas(itens) {
-  const strip = document.getElementById("fin-resumo-formas");
-  if (!strip) return;
-  strip.innerHTML = "";
+const FIN_FORMAS_PADRAO = [
+  "Pix",
+  "Dinheiro",
+  "Cartão de crédito",
+  "Cartão de débito",
+  "Transferência",
+  "Sem pagamento",
+];
 
-  if (!itens || itens.length === 0) {
-    strip.classList.add("hidden");
-    return;
+function filterLancamentosPorGrupo(itens, grupo) {
+  if (grupo === "entrada") {
+    return itens.filter((l) => l.tipo === "receita" && Boolean(l.pago));
   }
-
-  const buckets = new Map();
-  for (const l of itens) {
-    const label = !l.pago
-      ? "Sem Pagamento"
-      : l.forma_pagamento && l.forma_pagamento.trim()
-      ? l.forma_pagamento.trim()
-      : "Não informada";
-    if (!buckets.has(label)) {
-      buckets.set(label, {
-        label,
-        qty: 0,
-        netCentavos: 0,
-        hasReceita: false,
-        hasDespesa: false,
-        unpaid: !l.pago,
-      });
-    }
-    const b = buckets.get(label);
-    b.qty += 1;
-    if (l.tipo === "despesa") {
-      b.netCentavos -= l.valor_centavos;
-      b.hasDespesa = true;
-    } else {
-      b.netCentavos += l.valor_centavos;
-      b.hasReceita = true;
-    }
+  if (grupo === "aguardando") {
+    return itens.filter((l) => l.tipo === "receita" && !l.pago);
   }
-
-  const ordered = Array.from(buckets.values()).filter((b) => b.qty > 0);
-  if (ordered.length === 0) {
-    strip.classList.add("hidden");
-    return;
-  }
-
-  for (const b of ordered) {
-    const card = document.createElement("div");
-    card.className = "fin-summary-card";
-
-    const top = document.createElement("div");
-    top.className = "fin-summary-top";
-
-    const icon = document.createElement("span");
-    const isOnlyExpense = b.hasDespesa && !b.hasReceita;
-    icon.className = `fin-summary-icon ${b.unpaid ? "unpaid" : isOnlyExpense ? "expense" : "paid"}`;
-    icon.textContent = b.unpaid ? "…" : isOnlyExpense ? "↓" : "R$";
-
-    const qty = document.createElement("span");
-    qty.className = "fin-summary-qty";
-    qty.textContent = String(b.qty);
-
-    top.appendChild(icon);
-    top.appendChild(qty);
-
-    const name = document.createElement("div");
-    name.className = "fin-summary-name";
-    name.textContent = b.label;
-    name.title = b.label;
-
-    const val = document.createElement("div");
-    val.className = `fin-summary-val ${
-      b.netCentavos < 0 ? "despesa" : b.netCentavos > 0 ? "receita" : ""
-    }`;
-    val.textContent =
-      b.netCentavos < 0
-        ? `− ${formatBRL(Math.abs(b.netCentavos))}`
-        : formatBRL(b.netCentavos);
-
-    card.appendChild(top);
-    card.appendChild(name);
-    card.appendChild(val);
-    strip.appendChild(card);
-  }
-
-  strip.classList.remove("hidden");
+  return itens.filter((l) => l.tipo === "despesa");
 }
+
+function renderFinanceiroTrioCards(itens) {
+  const entradas = filterLancamentosPorGrupo(itens, "entrada");
+  const aguardando = filterLancamentosPorGrupo(itens, "aguardando");
+  const saidas = filterLancamentosPorGrupo(itens, "saidas");
+
+  const sumCentavos = (arr) => arr.reduce((acc, l) => acc + Number(l.valor_centavos || 0), 0);
+
+  document.getElementById("fin-qtd-entrada").textContent = String(entradas.length);
+  document.getElementById("fin-val-entrada").textContent = formatBRL(sumCentavos(entradas));
+
+  document.getElementById("fin-qtd-aguardando").textContent = String(aguardando.length);
+  document.getElementById("fin-val-aguardando").textContent = formatBRL(sumCentavos(aguardando));
+
+  document.getElementById("fin-qtd-saidas").textContent = String(saidas.length);
+  document.getElementById("fin-val-saidas").textContent = formatBRL(sumCentavos(saidas));
+}
+
+function openFinanceiroDetalheModal(grupo) {
+  const modal = document.getElementById("modal-fin-detalhe");
+  const tituloEl = document.getElementById("fin-detalhe-titulo");
+  const subEl = document.getElementById("fin-detalhe-subtitulo");
+  const extraEl = document.getElementById("fin-detalhe-extra");
+  const listaEl = document.getElementById("fin-detalhe-lista");
+  const totalEl = document.getElementById("fin-detalhe-total");
+
+  const titulos = {
+    entrada: "Entrada — Por forma de pagamento",
+    aguardando: "Aguardando — Por forma de pagamento",
+    saidas: "Saídas — Por forma de pagamento",
+  };
+  tituloEl.textContent = titulos[grupo] || "Detalhamento";
+  subEl.textContent = state.finPeriodoLabel || "";
+
+  const itensGrupo = filterLancamentosPorGrupo(state.finLancamentos || [], grupo);
+
+  if (grupo === "saidas") {
+    const pagas = itensGrupo.filter((l) => Boolean(l.pago));
+    const aPagar = itensGrupo.filter((l) => !l.pago);
+    const somaPagas = pagas.reduce((acc, l) => acc + Number(l.valor_centavos || 0), 0);
+    const somaAPagar = aPagar.reduce((acc, l) => acc + Number(l.valor_centavos || 0), 0);
+    extraEl.innerHTML = "";
+    const s1 = document.createElement("span");
+    s1.textContent = `Pagas (${pagas.length}): ${formatBRL(somaPagas)}`;
+    const s2 = document.createElement("span");
+    s2.textContent = `A pagar (${aPagar.length}): ${formatBRL(somaAPagar)}`;
+    extraEl.appendChild(s1);
+    extraEl.appendChild(s2);
+    extraEl.classList.remove("hidden");
+  } else {
+    extraEl.classList.add("hidden");
+  }
+
+  const mapa = new Map();
+  for (const forma of FIN_FORMAS_PADRAO) {
+    mapa.set(forma, { forma, qtd: 0, totalCentavos: 0 });
+  }
+
+  for (const l of itensGrupo) {
+    const formaKey =
+      l.forma_pagamento && l.forma_pagamento.trim()
+        ? l.forma_pagamento.trim()
+        : "Sem pagamento";
+    if (!mapa.has(formaKey)) {
+      mapa.set(formaKey, { forma: formaKey, qtd: 0, totalCentavos: 0 });
+    }
+    const item = mapa.get(formaKey);
+    item.qtd += 1;
+    item.totalCentavos += Number(l.valor_centavos || 0);
+  }
+
+  listaEl.innerHTML = "";
+  let totalGrupoCentavos = 0;
+  for (const entry of mapa.values()) {
+    totalGrupoCentavos += entry.totalCentavos;
+    const row = document.createElement("div");
+    row.className = `fin-detalhe-row${entry.qtd === 0 ? " vazio" : ""}`;
+
+    const left = document.createElement("div");
+    const nameEl = document.createElement("div");
+    nameEl.className = "fin-detalhe-forma";
+    nameEl.textContent = entry.forma;
+    const qtdEl = document.createElement("div");
+    qtdEl.className = "fin-detalhe-qtd";
+    qtdEl.textContent = `${entry.qtd} lançamento(s)`;
+    left.appendChild(nameEl);
+    left.appendChild(qtdEl);
+
+    const valEl = document.createElement("div");
+    valEl.className = "fin-detalhe-val";
+    valEl.textContent = formatBRL(entry.totalCentavos);
+
+    row.appendChild(left);
+    row.appendChild(valEl);
+    listaEl.appendChild(row);
+  }
+
+  totalEl.innerHTML = "";
+  const lblTot = document.createElement("span");
+  lblTot.textContent = `Total (${itensGrupo.length} lançamento(s))`;
+  const valTot = document.createElement("span");
+  valTot.textContent = formatBRL(totalGrupoCentavos);
+  totalEl.appendChild(lblTot);
+  totalEl.appendChild(valTot);
+
+  modal.classList.remove("hidden");
+}
+
+["fin-card-entrada", "fin-card-aguardando", "fin-card-saidas"].forEach((id) => {
+  const btn = document.getElementById(id);
+  if (btn) {
+    btn.addEventListener("click", () => {
+      openFinanceiroDetalheModal(btn.getAttribute("data-grupo") || "entrada");
+    });
+  }
+});
+
+document.getElementById("btn-close-fin-detalhe").addEventListener("click", () => {
+  document.getElementById("modal-fin-detalhe").classList.add("hidden");
+});
 
 async function loadFinanceiro() {
   const listEl = document.getElementById("fin-list");
@@ -2749,12 +2891,14 @@ async function loadFinanceiro() {
 
     const inicioBr = formatDateBRFromYMD(data.data_inicio);
     const fimBr = formatDateBRFromYMD(data.data_fim);
+    state.finPeriodoLabel = `Período: ${inicioBr} a ${fimBr}`;
     if (bannerEl) {
-      bannerEl.textContent = `Período: ${inicioBr} a ${fimBr}`;
+      bannerEl.textContent = state.finPeriodoLabel;
     }
 
     const itens = data.lancamentos || [];
-    renderFinanceiroResumoFormas(itens);
+    state.finLancamentos = itens;
+    renderFinanceiroTrioCards(itens);
 
     countEl.textContent = `${itens.length} lançamento(s) entre ${inicioBr} e ${fimBr}.`;
     listEl.innerHTML = "";
@@ -2908,7 +3052,7 @@ function openLancamentoModal(lanc = null) {
     setLancamentoTipo(lanc.tipo);
     document.getElementById("lanc-descricao").value = lanc.descricao;
     document.getElementById("lanc-valor").value = (lanc.valor_centavos / 100).toFixed(2);
-    document.getElementById("lanc-data").value = lanc.data;
+    document.getElementById("lanc-data").value = formatDateBRFromYMD(lanc.data);
     document.getElementById("lanc-forma").value = lanc.forma_pagamento || "";
     document.getElementById("lanc-pago").checked = Boolean(lanc.pago);
     document.getElementById("lanc-observacao").value = lanc.observacao || "";
@@ -2918,7 +3062,7 @@ function openLancamentoModal(lanc = null) {
     setLancamentoTipo("despesa");
     document.getElementById("lanc-descricao").value = "";
     document.getElementById("lanc-valor").value = "";
-    document.getElementById("lanc-data").value = todaySaoPauloYMD();
+    document.getElementById("lanc-data").value = formatDateBRFromYMD(todaySaoPauloYMD());
     document.getElementById("lanc-forma").value = "";
     document.getElementById("lanc-pago").checked = true;
     document.getElementById("lanc-observacao").value = "";
@@ -2935,11 +3079,16 @@ document.getElementById("form-modal-lancamento").addEventListener("submit", asyn
   e.preventDefault();
   const id = document.getElementById("lanc-id").value;
   const valorReais = Number(document.getElementById("lanc-valor").value);
+  const lancDataYmd = parseDateBRToYMD(document.getElementById("lanc-data").value);
+  if (!lancDataYmd) {
+    showToast("Informe a data do lançamento no formato dd/mm/aaaa.", "error");
+    return;
+  }
   const payload = {
     tipo: document.getElementById("lanc-tipo").value,
     descricao: document.getElementById("lanc-descricao").value.trim(),
     valor_centavos: Math.round(valorReais * 100),
-    data: document.getElementById("lanc-data").value,
+    data: lancDataYmd,
     pago: document.getElementById("lanc-pago").checked,
     forma_pagamento: document.getElementById("lanc-forma").value || null,
     observacao: document.getElementById("lanc-observacao").value.trim(),
