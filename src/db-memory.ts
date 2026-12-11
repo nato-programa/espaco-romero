@@ -3,14 +3,17 @@ import {
   Agendamento,
   AtualizarAgendamentoInput,
   AtualizarClienteInput,
+  AtualizarLancamentoInput,
   Bloqueio,
   Cliente,
   ClienteResumo,
   Configuracoes,
   ConversaWhatsapp,
   FiltroAgendamentos,
+  LancamentoFinanceiro,
   MensagemHistorico,
   NovoAgendamentoInput,
+  NovoLancamentoInput,
   Repository,
   Servico,
   SlotConflictError,
@@ -44,6 +47,7 @@ export class InMemoryRepository implements Repository {
   private agendamentos: Agendamento[] = [];
   private clientes: Cliente[] = [];
   private bloqueios: Bloqueio[] = [];
+  private lancamentos: LancamentoFinanceiro[] = [];
   private conversas = new Map<string, ConversaWhatsapp>();
   private webhooks = new Set<string>();
 
@@ -51,6 +55,7 @@ export class InMemoryRepository implements Repository {
   private nextAgendamentoId = 1;
   private nextClienteId = 1;
   private nextBloqueioId = 1;
+  private nextLancamentoId = 1;
 
   private hydrateAgendamento(ag: Agendamento): Agendamento {
     const srv = this.servicos.find((s) => s.id === ag.servico_id);
@@ -237,6 +242,10 @@ export class InMemoryRepository implements Repository {
       sessao_id: input.sessao_id ?? null,
       serie_id: input.serie_id ?? null,
       override_bloqueio: Boolean(input.override_bloqueio ?? false),
+      forma_pagamento: null,
+      valor_pago_centavos: null,
+      pago_em: null,
+      pagamento_observacao: "",
     };
     this.agendamentos.push(created);
 
@@ -268,6 +277,10 @@ export class InMemoryRepository implements Repository {
       sessao_id: input.sessao_id ?? null,
       serie_id: input.serie_id ?? null,
       override_bloqueio: Boolean(input.override_bloqueio ?? false),
+      forma_pagamento: null,
+      valor_pago_centavos: null,
+      pago_em: null,
+      pagamento_observacao: "",
     };
     this.agendamentos.push(created);
     return this.hydrateAgendamento(created);
@@ -376,6 +389,19 @@ export class InMemoryRepository implements Repository {
         patch.override_bloqueio !== undefined
           ? patch.override_bloqueio
           : current.override_bloqueio,
+      forma_pagamento:
+        patch.forma_pagamento !== undefined
+          ? patch.forma_pagamento
+          : current.forma_pagamento,
+      valor_pago_centavos:
+        patch.valor_pago_centavos !== undefined
+          ? patch.valor_pago_centavos
+          : current.valor_pago_centavos,
+      pago_em: patch.pago_em !== undefined ? patch.pago_em : current.pago_em,
+      pagamento_observacao:
+        patch.pagamento_observacao !== undefined
+          ? patch.pagamento_observacao
+          : current.pagamento_observacao,
     };
 
     this.agendamentos[idx] = updated;
@@ -718,5 +744,117 @@ export class InMemoryRepository implements Repository {
     if (this.webhooks.has(messageId)) return false;
     this.webhooks.add(messageId);
     return true;
+  }
+
+  private hydrateLancamento(l: LancamentoFinanceiro): LancamentoFinanceiro {
+    if (!l.agendamento_id) return { ...l };
+    const ag = this.agendamentos.find((a) => a.id === l.agendamento_id);
+    const srv = ag ? this.servicos.find((s) => s.id === ag.servico_id) : undefined;
+    return {
+      ...l,
+      cliente_nome: ag?.cliente_nome,
+      servico_nome: srv?.nome,
+    };
+  }
+
+  async listLancamentosRange(
+    dataInicioYMD: string,
+    dataFimYMD: string
+  ): Promise<LancamentoFinanceiro[]> {
+    return this.lancamentos
+      .filter((l) => l.data >= dataInicioYMD && l.data <= dataFimYMD)
+      .sort((a, b) => b.data.localeCompare(a.data) || b.id - a.id)
+      .map((l) => this.hydrateLancamento(l));
+  }
+
+  async getLancamentoById(id: number): Promise<LancamentoFinanceiro | null> {
+    const found = this.lancamentos.find((l) => l.id === id);
+    return found ? this.hydrateLancamento(found) : null;
+  }
+
+  async createLancamento(
+    input: NovoLancamentoInput
+  ): Promise<LancamentoFinanceiro> {
+    const created: LancamentoFinanceiro = {
+      id: this.nextLancamentoId++,
+      tipo: input.tipo,
+      descricao: input.descricao.trim(),
+      valor_centavos: Math.round(input.valor_centavos),
+      data: input.data,
+      pago: input.pago ?? true,
+      forma_pagamento: input.forma_pagamento ?? null,
+      observacao: (input.observacao ?? "").trim(),
+      agendamento_id: input.agendamento_id ?? null,
+      criado_em: new Date().toISOString(),
+    };
+    this.lancamentos.push(created);
+    return this.hydrateLancamento(created);
+  }
+
+  async upsertLancamentoPorAgendamento(
+    agendamentoId: number,
+    input: Omit<NovoLancamentoInput, "agendamento_id">
+  ): Promise<LancamentoFinanceiro> {
+    const idx = this.lancamentos.findIndex(
+      (l) => l.agendamento_id === agendamentoId
+    );
+    if (idx !== -1) {
+      this.lancamentos[idx] = {
+        ...this.lancamentos[idx],
+        tipo: input.tipo,
+        descricao: input.descricao.trim(),
+        valor_centavos: Math.round(input.valor_centavos),
+        data: input.data,
+        pago: input.pago ?? true,
+        forma_pagamento: input.forma_pagamento ?? null,
+        observacao: (input.observacao ?? "").trim(),
+      };
+      return this.hydrateLancamento(this.lancamentos[idx]);
+    }
+    return this.createLancamento({ ...input, agendamento_id: agendamentoId });
+  }
+
+  async updateLancamento(
+    id: number,
+    patch: AtualizarLancamentoInput
+  ): Promise<LancamentoFinanceiro | null> {
+    const idx = this.lancamentos.findIndex((l) => l.id === id);
+    if (idx === -1) return null;
+    const cur = this.lancamentos[idx];
+    this.lancamentos[idx] = {
+      ...cur,
+      tipo: patch.tipo ?? cur.tipo,
+      descricao:
+        patch.descricao !== undefined ? patch.descricao.trim() : cur.descricao,
+      valor_centavos:
+        patch.valor_centavos !== undefined
+          ? Math.round(patch.valor_centavos)
+          : cur.valor_centavos,
+      data: patch.data ?? cur.data,
+      pago: patch.pago !== undefined ? Boolean(patch.pago) : cur.pago,
+      forma_pagamento:
+        patch.forma_pagamento !== undefined
+          ? patch.forma_pagamento
+          : cur.forma_pagamento,
+      observacao:
+        patch.observacao !== undefined
+          ? patch.observacao.trim()
+          : cur.observacao,
+    };
+    return this.hydrateLancamento(this.lancamentos[idx]);
+  }
+
+  async deleteLancamento(id: number): Promise<boolean> {
+    const before = this.lancamentos.length;
+    this.lancamentos = this.lancamentos.filter((l) => l.id !== id);
+    return this.lancamentos.length < before;
+  }
+
+  async deleteLancamentoPorAgendamento(agendamentoId: number): Promise<boolean> {
+    const before = this.lancamentos.length;
+    this.lancamentos = this.lancamentos.filter(
+      (l) => l.agendamento_id !== agendamentoId
+    );
+    return this.lancamentos.length < before;
   }
 }

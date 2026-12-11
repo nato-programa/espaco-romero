@@ -62,6 +62,10 @@
           <svg class="side-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z" /><path d="M19 15l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z" /></svg>
           <span class="side-label">Serviços</span>
         </button>
+        <button type="button" class="side-item" data-tab="tab-financeiro" title="Financeiro" aria-label="Financeiro">
+          <svg class="side-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M16.5 7.5c0-1.9-2-3-4.5-3s-4.5 1.1-4.5 3c0 2 2 2.8 4.5 3.4 2.5.6 4.5 1.4 4.5 3.6 0 2-2 3-4.5 3s-4.5-1.1-4.5-3" /></svg>
+          <span class="side-label">Financeiro</span>
+        </button>
         <button type="button" class="side-item" data-tab="tab-assistente" title="Assistente WhatsApp" aria-label="Assistente WhatsApp">
           <svg class="side-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H10l-5 4v-4H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z" /><path d="M8 10h8M8 13h5" /></svg>
           <span class="side-label">Assistente WhatsApp</span>
@@ -153,7 +157,18 @@
         <div class="card">
           <div class="agenda-day-header">
             <div>
-              <h2 id="agenda-period-label" class="agenda-day-title"></h2>
+              <div class="agenda-day-title-row">
+                <h2 id="agenda-period-label" class="agenda-day-title"></h2>
+                <button
+                  type="button"
+                  id="btn-toggle-revenue"
+                  class="kpi-eye-btn"
+                  title="Ocultar ou mostrar receita prevista"
+                  aria-label="Ocultar ou mostrar receita prevista"
+                >
+                  Ocultar
+                </button>
+              </div>
               <div id="agenda-period-sub" class="agenda-day-subtitle"></div>
             </div>
 
@@ -175,16 +190,6 @@
                   <div class="kpi-sub">Soma dos serviços</div>
                 </div>
               </div>
-
-              <button
-                type="button"
-                id="btn-toggle-revenue"
-                class="kpi-eye-btn"
-                title="Ocultar ou mostrar receita prevista"
-                aria-label="Ocultar ou mostrar receita prevista"
-              >
-                Ocultar
-              </button>
             </div>
           </div>
 
@@ -383,6 +388,51 @@
             </button>
           </div>
           <div id="admin-services-list"></div>
+        </div>
+      </section>
+
+      <!-- ABA 3B: FINANCEIRO BÁSICO -->
+      <section id="tab-financeiro" class="tab-panel hidden">
+        <div class="card">
+          <div class="toolbar">
+            <h2 class="section-title" style="font-family: Georgia, 'Times New Roman', serif;">Financeiro</h2>
+            <button type="button" id="btn-novo-lancamento" class="btn btn-primary btn-sm">
+              + Novo lançamento
+            </button>
+          </div>
+
+          <form id="form-filtro-financeiro" class="filters-grid">
+            <div class="field" style="margin-bottom: 0;">
+              <label for="fin-data-inicio">Período de</label>
+              <input type="date" id="fin-data-inicio" required />
+            </div>
+            <div class="field" style="margin-bottom: 0;">
+              <label for="fin-data-fim">Até</label>
+              <input type="date" id="fin-data-fim" required />
+            </div>
+            <div class="toolbar-group" style="padding-bottom: 2px;">
+              <button type="submit" class="btn btn-primary btn-sm">Filtrar</button>
+              <button type="button" id="btn-fin-mes-atual" class="btn btn-outline btn-sm">Mês atual</button>
+            </div>
+          </form>
+
+          <div id="fin-count" style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 10px;"></div>
+          <div id="fin-list"></div>
+
+          <div id="fin-totals-bar" class="fin-totals-bar">
+            <div class="fin-total-tile">
+              <div class="lbl">Total de receitas</div>
+              <div id="fin-total-receitas" class="val" style="color: var(--success);">R$ 0,00</div>
+            </div>
+            <div class="fin-total-tile">
+              <div class="lbl">Total de despesas</div>
+              <div id="fin-total-despesas" class="val" style="color: var(--danger);">R$ 0,00</div>
+            </div>
+            <div class="fin-total-tile">
+              <div class="lbl">Saldo do período</div>
+              <div id="fin-saldo" class="val" style="color: var(--primary);">R$ 0,00</div>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -709,6 +759,96 @@
           <button type="submit" id="btn-rec-confirmar" class="btn btn-primary" disabled>
             Confirmar e criar série
           </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal de Pagamento (Concluir Atendimento) -->
+  <div id="modal-pagamento" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <h2 id="modal-pag-title" class="section-title" style="font-family: Georgia, 'Times New Roman', serif; margin-bottom: 12px;">
+        Registrar Pagamento
+      </h2>
+      <div id="pag-resumo" class="summary-box"></div>
+      <form id="form-modal-pagamento">
+        <input type="hidden" id="pag-agendamento-id" />
+        <input type="hidden" id="pag-forma-valor" value="Pix" />
+        <div class="field">
+          <label>Forma de pagamento</label>
+          <div id="pag-formas-grid" class="payment-methods-grid">
+            <button type="button" class="pay-method-btn active" data-forma="Pix">Pix</button>
+            <button type="button" class="pay-method-btn" data-forma="Dinheiro">Dinheiro</button>
+            <button type="button" class="pay-method-btn" data-forma="Cartão de crédito">Cartão de crédito</button>
+            <button type="button" class="pay-method-btn" data-forma="Cartão de débito">Cartão de débito</button>
+            <button type="button" class="pay-method-btn" data-forma="Transferência">Transferência</button>
+          </div>
+        </div>
+        <div class="field">
+          <label for="pag-valor">Valor pago (R$)</label>
+          <input type="number" id="pag-valor" step="0.01" min="0" required />
+        </div>
+        <div class="field">
+          <label for="pag-observacao">Observação (opcional)</label>
+          <input type="text" id="pag-observacao" placeholder="Ex: Desconto combinado, sinal pago antes..." />
+        </div>
+        <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px;">
+          <button type="button" id="btn-close-pag-modal" class="btn btn-outline">Fechar</button>
+          <button type="submit" id="btn-pag-salvar" class="btn btn-primary">Salvar pagamento</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal de Novo/Editar Lançamento Financeiro -->
+  <div id="modal-lancamento" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <h2 id="modal-lanc-title" class="section-title" style="font-family: Georgia, 'Times New Roman', serif; margin-bottom: 12px;">
+        Novo Lançamento
+      </h2>
+      <form id="form-modal-lancamento">
+        <input type="hidden" id="lanc-id" />
+        <input type="hidden" id="lanc-tipo" value="despesa" />
+        <div class="tipo-toggle-group">
+          <button type="button" id="btn-lanc-tipo-receita" class="tipo-toggle-btn">Receita</button>
+          <button type="button" id="btn-lanc-tipo-despesa" class="tipo-toggle-btn active-despesa">Despesa</button>
+        </div>
+        <div class="field">
+          <label for="lanc-descricao">Descrição</label>
+          <input type="text" id="lanc-descricao" placeholder="Ex: Comissão semanal, esmaltes, aluguel..." required />
+        </div>
+        <div class="form-grid">
+          <div class="field">
+            <label for="lanc-valor">Valor (R$)</label>
+            <input type="number" id="lanc-valor" step="0.01" min="0" required />
+          </div>
+          <div class="field">
+            <label for="lanc-data">Data</label>
+            <input type="date" id="lanc-data" required />
+          </div>
+        </div>
+        <div class="field">
+          <label for="lanc-forma">Forma de pagamento (opcional)</label>
+          <select id="lanc-forma">
+            <option value="">Não informada</option>
+            <option value="Pix">Pix</option>
+            <option value="Dinheiro">Dinheiro</option>
+            <option value="Cartão de crédito">Cartão de crédito</option>
+            <option value="Cartão de débito">Cartão de débito</option>
+            <option value="Transferência">Transferência</option>
+          </select>
+        </div>
+        <div class="field" style="flex-direction: row; align-items: center; gap: 8px;">
+          <input type="checkbox" id="lanc-pago" checked style="width: auto;" />
+          <label for="lanc-pago" style="margin: 0;">Pago</label>
+        </div>
+        <div class="field">
+          <label for="lanc-observacao">Observação (opcional)</label>
+          <textarea id="lanc-observacao" rows="2" placeholder="Detalhes adicionais..."></textarea>
+        </div>
+        <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px;">
+          <button type="button" id="btn-close-lanc-modal" class="btn btn-outline">Fechar</button>
+          <button type="submit" class="btn btn-primary">Salvar lançamento</button>
         </div>
       </form>
     </div>

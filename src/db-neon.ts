@@ -4,17 +4,21 @@ import {
   Agendamento,
   AtualizarAgendamentoInput,
   AtualizarClienteInput,
+  AtualizarLancamentoInput,
   Bloqueio,
   Cliente,
   ClienteResumo,
   Configuracoes,
   ConversaWhatsapp,
   FiltroAgendamentos,
+  LancamentoFinanceiro,
   MensagemHistorico,
   NovoAgendamentoInput,
+  NovoLancamentoInput,
   Repository,
   Servico,
   SlotConflictError,
+  TipoLancamento,
 } from "./types.ts";
 
 function toIso(val: unknown): string {
@@ -91,6 +95,33 @@ function mapAgendamento(row: Record<string, unknown>): Agendamento {
     sessao_id: row.sessao_id ? String(row.sessao_id) : null,
     serie_id: row.serie_id ? String(row.serie_id) : null,
     override_bloqueio: Boolean(row.override_bloqueio ?? false),
+    forma_pagamento: row.forma_pagamento ? String(row.forma_pagamento) : null,
+    valor_pago_centavos:
+      row.valor_pago_centavos !== undefined && row.valor_pago_centavos !== null
+        ? Number(row.valor_pago_centavos)
+        : null,
+    pago_em: toIsoNullable(row.pago_em),
+    pagamento_observacao: String(row.pagamento_observacao ?? ""),
+  };
+}
+
+function mapLancamento(row: Record<string, unknown>): LancamentoFinanceiro {
+  return {
+    id: Number(row.id),
+    tipo: String(row.tipo) as TipoLancamento,
+    descricao: String(row.descricao),
+    valor_centavos: Number(row.valor_centavos),
+    data: toDateYMDNullable(row.data) ?? "",
+    pago: Boolean(row.pago),
+    forma_pagamento: row.forma_pagamento ? String(row.forma_pagamento) : null,
+    observacao: String(row.observacao ?? ""),
+    agendamento_id:
+      row.agendamento_id !== undefined && row.agendamento_id !== null
+        ? Number(row.agendamento_id)
+        : null,
+    criado_em: toIso(row.criado_em),
+    cliente_nome: row.cliente_nome ? String(row.cliente_nome) : undefined,
+    servico_nome: row.servico_nome ? String(row.servico_nome) : undefined,
   };
 }
 
@@ -566,6 +597,20 @@ export class NeonRepository implements Repository {
       patch.override_bloqueio !== undefined
         ? patch.override_bloqueio
         : current.override_bloqueio;
+    const formaPagamento =
+      patch.forma_pagamento !== undefined
+        ? patch.forma_pagamento
+        : current.forma_pagamento;
+    const valorPagoCentavos =
+      patch.valor_pago_centavos !== undefined
+        ? patch.valor_pago_centavos
+        : current.valor_pago_centavos;
+    const pagoEm =
+      patch.pago_em !== undefined ? patch.pago_em : current.pago_em;
+    const pagamentoObs =
+      patch.pagamento_observacao !== undefined
+        ? patch.pagamento_observacao
+        : current.pagamento_observacao;
 
     if (status === "confirmado") {
       const conflicts = await this.sql`
@@ -594,7 +639,11 @@ export class NeonRepository implements Repository {
             lembrete_enviado_em = ${lembreteEnviado},
             sessao_id = ${sessaoId}::uuid,
             serie_id = ${serieId}::uuid,
-            override_bloqueio = ${overrideBloqueio}
+            override_bloqueio = ${overrideBloqueio},
+            forma_pagamento = ${formaPagamento},
+            valor_pago_centavos = ${valorPagoCentavos},
+            pago_em = ${pagoEm}::timestamptz,
+            pagamento_observacao = ${pagamentoObs}
         WHERE id = ${id}
       `;
 
@@ -926,6 +975,154 @@ export class NeonRepository implements Repository {
       VALUES (${messageId})
       ON CONFLICT (message_id) DO NOTHING
       RETURNING message_id
+    `;
+    return (rows as unknown[]).length > 0;
+  }
+
+  async listLancamentosRange(
+    dataInicioYMD: string,
+    dataFimYMD: string
+  ): Promise<LancamentoFinanceiro[]> {
+    const rows = await this.sql`
+      SELECT l.*,
+             a.cliente_nome,
+             s.nome AS servico_nome
+      FROM lancamentos_financeiros l
+      LEFT JOIN agendamentos a ON a.id = l.agendamento_id
+      LEFT JOIN catalogo_servicos s ON s.id = a.servico_id
+      WHERE l.data >= ${dataInicioYMD}::date
+        AND l.data <= ${dataFimYMD}::date
+      ORDER BY l.data DESC, l.id DESC
+    `;
+    return (rows as Record<string, unknown>[]).map(mapLancamento);
+  }
+
+  async getLancamentoById(id: number): Promise<LancamentoFinanceiro | null> {
+    const rows = await this.sql`
+      SELECT l.*,
+             a.cliente_nome,
+             s.nome AS servico_nome
+      FROM lancamentos_financeiros l
+      LEFT JOIN agendamentos a ON a.id = l.agendamento_id
+      LEFT JOIN catalogo_servicos s ON s.id = a.servico_id
+      WHERE l.id = ${id}
+      LIMIT 1
+    `;
+    const list = rows as Record<string, unknown>[];
+    return list.length > 0 ? mapLancamento(list[0]) : null;
+  }
+
+  async createLancamento(
+    input: NovoLancamentoInput
+  ): Promise<LancamentoFinanceiro> {
+    const rows = await this.sql`
+      INSERT INTO lancamentos_financeiros (
+        tipo, descricao, valor_centavos, data, pago,
+        forma_pagamento, observacao, agendamento_id
+      )
+      VALUES (
+        ${input.tipo},
+        ${input.descricao.trim()},
+        ${Math.round(input.valor_centavos)},
+        ${input.data}::date,
+        ${input.pago ?? true},
+        ${input.forma_pagamento ?? null},
+        ${(input.observacao ?? "").trim()},
+        ${input.agendamento_id ?? null}
+      )
+      RETURNING id
+    `;
+    const newId = Number((rows as Record<string, unknown>[])[0].id);
+    const created = await this.getLancamentoById(newId);
+    if (!created) throw new Error("Falha ao carregar lançamento criado.");
+    return created;
+  }
+
+  async upsertLancamentoPorAgendamento(
+    agendamentoId: number,
+    input: Omit<NovoLancamentoInput, "agendamento_id">
+  ): Promise<LancamentoFinanceiro> {
+    const rows = await this.sql`
+      INSERT INTO lancamentos_financeiros (
+        tipo, descricao, valor_centavos, data, pago,
+        forma_pagamento, observacao, agendamento_id
+      )
+      VALUES (
+        ${input.tipo},
+        ${input.descricao.trim()},
+        ${Math.round(input.valor_centavos)},
+        ${input.data}::date,
+        ${input.pago ?? true},
+        ${input.forma_pagamento ?? null},
+        ${(input.observacao ?? "").trim()},
+        ${agendamentoId}
+      )
+      ON CONFLICT (agendamento_id) WHERE agendamento_id IS NOT NULL
+      DO UPDATE SET
+        tipo = EXCLUDED.tipo,
+        descricao = EXCLUDED.descricao,
+        valor_centavos = EXCLUDED.valor_centavos,
+        data = EXCLUDED.data,
+        pago = EXCLUDED.pago,
+        forma_pagamento = EXCLUDED.forma_pagamento,
+        observacao = EXCLUDED.observacao
+      RETURNING id
+    `;
+    const id = Number((rows as Record<string, unknown>[])[0].id);
+    const saved = await this.getLancamentoById(id);
+    if (!saved) throw new Error("Falha ao carregar lançamento do agendamento.");
+    return saved;
+  }
+
+  async updateLancamento(
+    id: number,
+    patch: AtualizarLancamentoInput
+  ): Promise<LancamentoFinanceiro | null> {
+    const current = await this.getLancamentoById(id);
+    if (!current) return null;
+
+    const tipo = patch.tipo ?? current.tipo;
+    const descricao =
+      patch.descricao !== undefined ? patch.descricao.trim() : current.descricao;
+    const valorCentavos =
+      patch.valor_centavos !== undefined
+        ? Math.round(patch.valor_centavos)
+        : current.valor_centavos;
+    const data = patch.data ?? current.data;
+    const pago = patch.pago !== undefined ? Boolean(patch.pago) : current.pago;
+    const formaPagamento =
+      patch.forma_pagamento !== undefined
+        ? patch.forma_pagamento
+        : current.forma_pagamento;
+    const observacao =
+      patch.observacao !== undefined
+        ? patch.observacao.trim()
+        : current.observacao;
+
+    await this.sql`
+      UPDATE lancamentos_financeiros
+      SET tipo = ${tipo},
+          descricao = ${descricao},
+          valor_centavos = ${valorCentavos},
+          data = ${data}::date,
+          pago = ${pago},
+          forma_pagamento = ${formaPagamento},
+          observacao = ${observacao}
+      WHERE id = ${id}
+    `;
+    return await this.getLancamentoById(id);
+  }
+
+  async deleteLancamento(id: number): Promise<boolean> {
+    const rows = await this.sql`
+      DELETE FROM lancamentos_financeiros WHERE id = ${id} RETURNING id
+    `;
+    return (rows as unknown[]).length > 0;
+  }
+
+  async deleteLancamentoPorAgendamento(agendamentoId: number): Promise<boolean> {
+    const rows = await this.sql`
+      DELETE FROM lancamentos_financeiros WHERE agendamento_id = ${agendamentoId} RETURNING id
     `;
     return (rows as unknown[]).length > 0;
   }

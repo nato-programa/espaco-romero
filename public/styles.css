@@ -764,7 +764,10 @@ body.is-logged .sidebar {
   }
 
   body.is-logged .container.wide {
-    max-width: 1120px;
+    max-width: none;
+    width: 100%;
+    margin: 18px 0 40px;
+    padding: 0 24px;
   }
 
   body.sidebar-collapsed .sidebar {
@@ -821,11 +824,28 @@ body.is-logged .sidebar {
     position: sticky;
     top: 0;
     z-index: 50;
-    padding: 12px 14px;
+    padding: 8px 12px;
+    min-height: 52px;
+  }
+
+  body.is-logged .brand-header .brand-badge {
+    display: none;
+  }
+
+  body.is-logged .brand-header.compact .brand-title {
+    font-size: 1.08rem;
+    line-height: 1.2;
   }
 
   body.is-logged .topbar-menu-btn {
     display: inline-flex;
+    width: 38px;
+    height: 38px;
+  }
+
+  body.is-logged .container.wide {
+    margin-top: 10px;
+    padding: 0 10px;
   }
 
   body.is-logged .header-right {
@@ -1383,6 +1403,13 @@ body.is-logged .sidebar {
   margin-bottom: 16px;
 }
 
+.agenda-day-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
 .agenda-day-title {
   font-family: Georgia, "Times New Roman", serif;
   font-size: 1.32rem;
@@ -1398,21 +1425,29 @@ body.is-logged .sidebar {
 
 .day-kpi-row {
   display: flex;
-  align-items: center;
-  gap: 10px;
+  align-items: stretch;
+  gap: 12px;
   flex-wrap: wrap;
 }
 
 .day-kpi-card {
   display: flex;
   align-items: center;
-  gap: 11px;
+  gap: 12px;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  padding: 10px 14px;
-  min-width: 155px;
+  padding: 10px 16px;
+  min-width: 180px;
   box-shadow: 0 3px 10px rgba(43, 33, 35, 0.04);
+}
+
+.kpi-value {
+  font-size: 1.08rem;
+  font-weight: 700;
+  color: var(--text);
+  line-height: 1.25;
+  white-space: nowrap;
 }
 
 .kpi-icon {
@@ -1655,12 +1690,167 @@ body.is-logged .sidebar {
   }
 
   .day-kpi-card {
-    flex: 1;
-    min-width: 130px;
-    padding: 8px 10px;
+    flex: 1 1 160px;
+    min-width: 160px;
+    padding: 10px 12px;
   }
 
   .ficha-menu {
     grid-template-columns: 1fr;
   }
+}
+
+@media (max-width: 480px) {
+  .day-kpi-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .day-kpi-card {
+    width: 100%;
+    min-width: 0;
+  }
+}
+
+/* ==========================================================================
+   Modal de Pagamento & Aba Financeiro
+   ========================================================================== */
+.payment-methods-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.pay-method-btn {
+  padding: 8px 13px;
+  border-radius: 999px;
+  border: 1.5px solid var(--border);
+  background: #fff;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 0.86rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.pay-method-btn:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.pay-method-btn.active {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #fff;
+}
+
+.badge-pago {
+  background: var(--success-bg);
+  color: var(--success);
+  border: 1px solid #bfe3d1;
+}
+
+.badge-receita {
+  background: var(--success-bg);
+  color: var(--success);
+}
+
+.badge-despesa {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+.fin-item {
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--success);
+  border-radius: var(--radius-sm);
+  padding: 13px 16px;
+  margin-bottom: 10px;
+  background: #fff;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.fin-item.tipo-despesa {
+  border-left-color: var(--danger);
+}
+
+.fin-valor {
+  font-size: 1.05rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.fin-valor.receita {
+  color: var(--success);
+}
+
+.fin-valor.despesa {
+  color: var(--danger);
+}
+
+.fin-totals-bar {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 12px;
+  margin-top: 18px;
+  padding: 16px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-soft);
+  border: 1px solid var(--border);
+}
+
+.fin-total-tile {
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 12px 14px;
+}
+
+.fin-total-tile .lbl {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+.fin-total-tile .val {
+  font-size: 1.15rem;
+  font-weight: 700;
+  margin-top: 3px;
+  white-space: nowrap;
+}
+
+.tipo-toggle-group {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.tipo-toggle-btn {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1.5px solid var(--border);
+  background: #fff;
+  font-family: inherit;
+  font-size: 0.92rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.tipo-toggle-btn.active-receita {
+  background: var(--success-bg);
+  border-color: var(--success);
+  color: var(--success);
+}
+
+.tipo-toggle-btn.active-despesa {
+  background: var(--danger-bg);
+  border-color: var(--danger);
+  color: var(--danger);
 }

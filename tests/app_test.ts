@@ -2923,6 +2923,7 @@ Deno.test("30. Painel (só visual): menu lateral com as 6 seções na ordem e av
     "tab-clientes",
     "tab-bloqueios",
     "tab-servicos",
+    "tab-financeiro",
     "tab-assistente",
   ]);
   assert(!html.includes("tabs-nav"), "Abas do topo antigas não devem existir mais");
@@ -2964,4 +2965,202 @@ Deno.test("30. Painel (só visual): menu lateral com as 6 seções na ordem e av
   // Botões da lista de IA pausada continuam existindo (criados pelo painel)
   const adminJs = new TextDecoder().decode(await readFileBytes("./public/admin.js"));
   assert(adminJs.includes('"Abrir WhatsApp"') && adminJs.includes('"Reativar IA"'));
+});
+
+Deno.test("31. Visual e Clientes enxuto: calendário full-width no desktop, header mobile compacto, botão Ocultar separado e lista de Clientes limpa", async () => {
+  const readFileBytes = (Deno as unknown as { readFile(path: string): Promise<Uint8Array> }).readFile;
+  const html = new TextDecoder().decode(await readFileBytes("./public/admin.html"));
+  const css = new TextDecoder().decode(await readFileBytes("./public/styles.css"));
+  const js = new TextDecoder().decode(await readFileBytes("./public/admin.js"));
+
+  // 1.1 Desktop full-width
+  assert(
+    css.includes("body.is-logged .container.wide") && css.includes("max-width: none"),
+    "Conteúdo/calendário no desktop deve ocupar toda a largura disponível"
+  );
+  // 1.2 Header compacto no mobile (esconde .brand-badge)
+  assert(
+    css.includes("body.is-logged .brand-header .brand-badge") && css.includes("display: none"),
+    "Header mobile deve esconder o rótulo grande ADMINISTRAÇÃO"
+  );
+  // 1.3 Botão Ocultar na linha do título do dia, separado de .day-kpi-row
+  const titleRowStart = html.indexOf('class="agenda-day-title-row"');
+  const kpiRowStart = html.indexOf('class="day-kpi-row"');
+  const btnOcultarIdx = html.indexOf('id="btn-toggle-revenue"');
+  assert(
+    btnOcultarIdx > titleRowStart && btnOcultarIdx < kpiRowStart,
+    "Botão Ocultar deve ficar na linha do título do dia e fora de .day-kpi-row"
+  );
+
+  // 2. Lista de clientes enxuta (sem .client-metrics na lista; totais só na ficha)
+  const loadCliStart = js.indexOf("async function loadClientes(");
+  const openFichaStart = js.indexOf("async function openClienteFicha(");
+  const loadCliBody = js.slice(loadCliStart, openFichaStart);
+  assert(!loadCliBody.includes("Total gasto:"), "Lista de clientes não deve exibir Total gasto");
+  assert(!loadCliBody.includes("Atendimentos:"), "Lista de clientes não deve exibir Atendimentos");
+  assert(!loadCliBody.includes("Último:"), "Lista de clientes não deve exibir Último");
+  assert(loadCliBody.includes("Abrir ficha"), "Lista de clientes deve manter botão Abrir ficha");
+});
+
+Deno.test("32. Concluir com pagamento (Pix R$ 90,00) + Financeiro (despesa R$ 50,00 -> saldo R$ 40,00) sem duplicar nem apagar agendamentos", async () => {
+  const repo = new InMemoryRepository();
+  const env = createTestEnv();
+
+  // 1) Cria agendamento Confirmado de Blindagem (R$ 90,00)
+  const ag = await repo.createAgendamento({
+    cliente_nome: "Flávia Cardoso",
+    cliente_telefone: "5514991711935",
+    servico_id: 3, // Blindagem R$ 90,00
+    inicio: saoPauloLocalToIso("2026-12-12", "08:00"),
+    fim: saoPauloLocalToIso("2026-12-12", "09:30"),
+    status: "confirmado",
+    origem: "site",
+  });
+
+  // 2) Conclui registrando pagamento Pix R$ 90,00
+  const pagRes = await handleApiRequest(
+    new Request(`https://espaco-romero.pages.dev/api/admin/agendamentos/${ag.id}/pagamento`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Admin-Password": env.ADMIN_PASSWORD!,
+      },
+      body: JSON.stringify({
+        forma_pagamento: "Pix",
+        valor_pago_centavos: 9000,
+        observacao: "Pago na hora",
+      }),
+    }),
+    { env, repo, nowMs: () => FIXED_NOW_MS }
+  );
+  assertEquals(pagRes.status, 200);
+  const pagData = await pagRes.json();
+  assertEquals(pagData.agendamento.status, "concluido");
+  assertEquals(pagData.agendamento.forma_pagamento, "Pix");
+  assertEquals(pagData.agendamento.valor_pago_centavos, 9000);
+  assertEquals(pagData.lancamento.tipo, "receita");
+  assertEquals(pagData.lancamento.valor_centavos, 9000);
+
+  // Editar pagamento do mesmo agendamento NÃO cria segundo lançamento
+  const editPagRes = await handleApiRequest(
+    new Request(`https://espaco-romero.pages.dev/api/admin/agendamentos/${ag.id}/pagamento`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Admin-Password": env.ADMIN_PASSWORD!,
+      },
+      body: JSON.stringify({
+        forma_pagamento: "Pix",
+        valor_pago_centavos: 9000,
+        observacao: "Editado",
+      }),
+    }),
+    { env, repo, nowMs: () => FIXED_NOW_MS }
+  );
+  assertEquals(editPagRes.status, 200);
+
+  // 3) Cadastra despesa manual de R$ 50,00 ("Comissão semanal")
+  const despRes = await handleApiRequest(
+    new Request("https://espaco-romero.pages.dev/api/admin/financeiro", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Admin-Password": env.ADMIN_PASSWORD!,
+      },
+      body: JSON.stringify({
+        tipo: "despesa",
+        descricao: "Comissão semanal",
+        valor_centavos: 5000,
+        data: "2026-12-12",
+        pago: true,
+      }),
+    }),
+    { env, repo, nowMs: () => FIXED_NOW_MS }
+  );
+  assertEquals(despRes.status, 201);
+  const despData = await despRes.json();
+
+  // 4) Consulta Financeiro do mês: 1 receita R$ 90 + 1 despesa R$ 50 => saldo R$ 40,00
+  const finRes = await handleApiRequest(
+    new Request("https://espaco-romero.pages.dev/api/admin/financeiro?data_inicio=2026-12-01&data_fim=2026-12-31", {
+      headers: { "X-Admin-Password": env.ADMIN_PASSWORD! },
+    }),
+    { env, repo, nowMs: () => FIXED_NOW_MS }
+  );
+  assertEquals(finRes.status, 200);
+  const finData = await finRes.json();
+  assertEquals(finData.lancamentos.length, 2, "Deve haver exatamente 1 entrada do agendamento + 1 despesa manual");
+  assertEquals(finData.total_receitas_centavos, 9000);
+  assertEquals(finData.total_despesas_centavos, 5000);
+  assertEquals(finData.saldo_centavos, 4000);
+  assertEquals(finData.saldo_formatado, "R$ 40,00");
+
+  // 5) Excluir lançamento manual não apaga o agendamento
+  const delRes = await handleApiRequest(
+    new Request(`https://espaco-romero.pages.dev/api/admin/financeiro/${despData.lancamento.id}`, {
+      method: "DELETE",
+      headers: { "X-Admin-Password": env.ADMIN_PASSWORD! },
+    }),
+    { env, repo, nowMs: () => FIXED_NOW_MS }
+  );
+  assertEquals(delRes.status, 200);
+  assertEquals((await repo.listAllAgendamentos()).length, 1, "Excluir lançamento manual não pode apagar agendamento");
+});
+
+Deno.test("33. Agendamento concluído SEM pagamento não cria lançamento no financeiro até registrar pagamento", async () => {
+  const repo = new InMemoryRepository();
+  const env = createTestEnv();
+
+  // Agendamento já concluído sem pagamento (como os anteriores à atualização)
+  const agSemPag = await repo.createAgendamento({
+    cliente_nome: "Cliente Legado",
+    cliente_telefone: "5514990001111",
+    servico_id: 3, // R$ 90,00
+    inicio: saoPauloLocalToIso("2026-12-12", "10:00"),
+    fim: saoPauloLocalToIso("2026-12-12", "11:30"),
+    status: "concluido",
+    origem: "site",
+  });
+
+  // Antes de registrar pagamento: financeiro vazio
+  const finAntes = await (
+    await handleApiRequest(
+      new Request("https://espaco-romero.pages.dev/api/admin/financeiro?data_inicio=2026-12-01&data_fim=2026-12-31", {
+        headers: { "X-Admin-Password": env.ADMIN_PASSWORD! },
+      }),
+      { env, repo, nowMs: () => FIXED_NOW_MS }
+    )
+  ).json();
+  assertEquals(finAntes.lancamentos.length, 0);
+  assertEquals(finAntes.total_receitas_centavos, 0);
+
+  // Depois de registrar pagamento (Dinheiro R$ 85,00 com desconto): cria 1 entrada de R$ 85,00
+  const pagRes = await handleApiRequest(
+    new Request(`https://espaco-romero.pages.dev/api/admin/agendamentos/${agSemPag.id}/pagamento`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Admin-Password": env.ADMIN_PASSWORD!,
+      },
+      body: JSON.stringify({
+        forma_pagamento: "Dinheiro",
+        valor_pago_centavos: 8500,
+        observacao: "Desconto de R$ 5",
+      }),
+    }),
+    { env, repo, nowMs: () => FIXED_NOW_MS }
+  );
+  assertEquals(pagRes.status, 200);
+
+  const finDepois = await (
+    await handleApiRequest(
+      new Request("https://espaco-romero.pages.dev/api/admin/financeiro?data_inicio=2026-12-01&data_fim=2026-12-31", {
+        headers: { "X-Admin-Password": env.ADMIN_PASSWORD! },
+      }),
+      { env, repo, nowMs: () => FIXED_NOW_MS }
+    )
+  ).json();
+  assertEquals(finDepois.lancamentos.length, 1);
+  assertEquals(finDepois.total_receitas_centavos, 8500);
+  assertEquals(finDepois.lancamentos[0].forma_pagamento, "Dinheiro");
 });

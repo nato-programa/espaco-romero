@@ -48,6 +48,48 @@ export interface Agendamento {
   sessao_id: string | null;
   serie_id: string | null;
   override_bloqueio: boolean;
+  forma_pagamento: string | null;
+  valor_pago_centavos: number | null;
+  pago_em: string | null;
+  pagamento_observacao: string;
+}
+
+export type TipoLancamento = "receita" | "despesa";
+
+export interface LancamentoFinanceiro {
+  id: number;
+  tipo: TipoLancamento;
+  descricao: string;
+  valor_centavos: number;
+  data: string; // YYYY-MM-DD
+  pago: boolean;
+  forma_pagamento: string | null;
+  observacao: string;
+  agendamento_id: number | null;
+  criado_em: string;
+  cliente_nome?: string;
+  servico_nome?: string;
+}
+
+export interface NovoLancamentoInput {
+  tipo: TipoLancamento;
+  descricao: string;
+  valor_centavos: number;
+  data: string; // YYYY-MM-DD
+  pago?: boolean;
+  forma_pagamento?: string | null;
+  observacao?: string;
+  agendamento_id?: number | null;
+}
+
+export interface AtualizarLancamentoInput {
+  tipo?: TipoLancamento;
+  descricao?: string;
+  valor_centavos?: number;
+  data?: string;
+  pago?: boolean;
+  forma_pagamento?: string | null;
+  observacao?: string;
 }
 
 export interface Cliente {
@@ -136,6 +178,10 @@ export interface NovoAgendamentoInput {
   sessao_id?: string | null;
   serie_id?: string | null;
   override_bloqueio?: boolean;
+  forma_pagamento?: string | null;
+  valor_pago_centavos?: number | null;
+  pago_em?: string | null;
+  pagamento_observacao?: string;
 }
 
 export interface AtualizarAgendamentoInput {
@@ -150,6 +196,10 @@ export interface AtualizarAgendamentoInput {
   sessao_id?: string | null;
   serie_id?: string | null;
   override_bloqueio?: boolean;
+  forma_pagamento?: string | null;
+  valor_pago_centavos?: number | null;
+  pago_em?: string | null;
+  pagamento_observacao?: string;
 }
 
 export interface SlotDisponivel {
@@ -230,4 +280,19 @@ export interface Repository {
 
   // Deduplicação de mensagens do webhook Meta
   tryRegisterWebhookMessage(messageId: string): Promise<boolean>;
+
+  // Financeiro básico
+  listLancamentosRange(dataInicioYMD: string, dataFimYMD: string): Promise<LancamentoFinanceiro[]>;
+  getLancamentoById(id: number): Promise<LancamentoFinanceiro | null>;
+  createLancamento(input: NovoLancamentoInput): Promise<LancamentoFinanceiro>;
+  upsertLancamentoPorAgendamento(
+    agendamentoId: number,
+    input: Omit<NovoLancamentoInput, "agendamento_id">
+  ): Promise<LancamentoFinanceiro>;
+  updateLancamento(
+    id: number,
+    patch: AtualizarLancamentoInput
+  ): Promise<LancamentoFinanceiro | null>;
+  deleteLancamento(id: number): Promise<boolean>;
+  deleteLancamentoPorAgendamento(agendamentoId: number): Promise<boolean>;
 }

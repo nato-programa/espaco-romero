@@ -227,6 +227,7 @@ document.querySelectorAll(".side-item[data-tab]").forEach((btn) => {
     if (tabId === "tab-todos") await loadTodosAgendamentos();
     if (tabId === "tab-clientes") await loadClientes();
     if (tabId === "tab-bloqueios") await loadAllBloqueios();
+    if (tabId === "tab-financeiro") await loadFinanceiro();
     if (tabId === "tab-assistente") await loadConversas();
   });
 });
@@ -235,6 +236,7 @@ async function refreshActiveViews() {
   await refreshAgendaBundle();
   if (state.activeTab === "tab-todos") await loadTodosAgendamentos();
   if (state.activeTab === "tab-clientes") await loadClientes();
+  if (state.activeTab === "tab-financeiro") await loadFinanceiro();
   if (state.fichaClienteAtual && !document.getElementById("modal-cliente").classList.contains("hidden")) {
     await openClienteFicha(state.fichaClienteAtual.id);
   }
@@ -807,6 +809,8 @@ function buildSessionGroupCard(items) {
     lbl.textContent = `${ag.horario}–${ag.horario_fim} • ${ag.servico_nome || "Serviço"} (${ag.preco_formatado})`;
     info.appendChild(lbl);
 
+    const isPago = Boolean(ag.forma_pagamento && ag.valor_pago_centavos !== null && ag.valor_pago_centavos !== undefined);
+
     const st = document.createElement("span");
     st.className = `badge badge-${ag.status}`;
     st.textContent =
@@ -817,6 +821,14 @@ function buildSessionGroupCard(items) {
         : "Cancelado";
     info.appendChild(st);
 
+    if (ag.status === "concluido" && isPago) {
+      const pagoBadge = document.createElement("span");
+      pagoBadge.className = "badge badge-pago";
+      pagoBadge.style.marginLeft = "6px";
+      pagoBadge.textContent = `Pago — ${ag.forma_pagamento}`;
+      info.appendChild(pagoBadge);
+    }
+
     const actions = document.createElement("div");
     actions.className = "agenda-actions";
 
@@ -825,8 +837,15 @@ function buildSessionGroupCard(items) {
       btnDone.type = "button";
       btnDone.className = "btn btn-success btn-sm";
       btnDone.textContent = "Concluir";
-      btnDone.addEventListener("click", () => patchAppointment(ag.id, { status: "concluido" }));
+      btnDone.addEventListener("click", () => openPaymentModal(ag));
       actions.appendChild(btnDone);
+    } else if (ag.status === "concluido" && !isPago) {
+      const btnRegPag = document.createElement("button");
+      btnRegPag.type = "button";
+      btnRegPag.className = "btn btn-primary btn-sm";
+      btnRegPag.textContent = "Registrar pagamento";
+      btnRegPag.addEventListener("click", () => openPaymentModal(ag));
+      actions.appendChild(btnRegPag);
     }
 
     const btnEdit = document.createElement("button");
@@ -840,8 +859,8 @@ function buildSessionGroupCard(items) {
       const btnCancel = document.createElement("button");
       btnCancel.type = "button";
       btnCancel.className = "btn btn-danger btn-sm";
-      btnCancel.textContent = "Cancelar";
-      btnCancel.addEventListener("click", () => patchAppointment(ag.id, { status: "cancelado" }));
+      btnCancel.textContent = ag.status === "concluido" && isPago ? "Cancelar / Estornar" : "Cancelar";
+      btnCancel.addEventListener("click", () => cancelOrReverseAppointment(ag, isPago));
       actions.appendChild(btnCancel);
     }
 
@@ -870,6 +889,12 @@ function buildAppointmentCard(ag, opts = {}) {
   timeEl.textContent = `${ag.data_br} • ${ag.horario} – ${ag.horario_fim}`;
   topLine.appendChild(timeEl);
 
+  const isPago = Boolean(
+    ag.forma_pagamento &&
+      ag.valor_pago_centavos !== null &&
+      ag.valor_pago_centavos !== undefined
+  );
+
   const statusBadge = document.createElement("span");
   statusBadge.className = `badge badge-${ag.status}`;
   statusBadge.textContent =
@@ -879,6 +904,13 @@ function buildAppointmentCard(ag, opts = {}) {
       ? "Concluído"
       : "Cancelado";
   topLine.appendChild(statusBadge);
+
+  if (ag.status === "concluido" && isPago) {
+    const pagoBadge = document.createElement("span");
+    pagoBadge.className = "badge badge-pago";
+    pagoBadge.textContent = `Pago — ${ag.forma_pagamento}`;
+    topLine.appendChild(pagoBadge);
+  }
 
   const originBadge = document.createElement("span");
   originBadge.className = `badge badge-${ag.origem}`;
@@ -917,7 +949,13 @@ function buildAppointmentCard(ag, opts = {}) {
   const srvLine = document.createElement("div");
   srvLine.style.fontWeight = "600";
   srvLine.style.marginTop = "4px";
-  srvLine.textContent = `${ag.servico_nome || "Serviço"} • ${ag.preco_formatado}`;
+  const valorExibido =
+    ag.status === "concluido" && isPago && ag.valor_pago_formatado
+      ? ag.valor_pago_centavos !== ag.preco_centavos
+        ? `${ag.valor_pago_formatado} (serviço: ${ag.preco_formatado})`
+        : ag.valor_pago_formatado
+      : ag.preco_formatado;
+  srvLine.textContent = `${ag.servico_nome || "Serviço"} • ${valorExibido}`;
 
   const clientLine = document.createElement("div");
   clientLine.style.fontSize = "0.92rem";
@@ -947,7 +985,8 @@ function buildAppointmentCard(ag, opts = {}) {
   const actions = document.createElement("div");
   actions.className = "agenda-actions";
 
-  if (ag.status !== "confirmado") {
+  // Agendamento cancelado pode ser reativado; concluído NUNCA mostra Confirmar nem Concluir
+  if (ag.status === "cancelado") {
     const btnConfirm = document.createElement("button");
     btnConfirm.type = "button";
     btnConfirm.className = "btn btn-success btn-sm";
@@ -961,8 +1000,15 @@ function buildAppointmentCard(ag, opts = {}) {
     btnDone.type = "button";
     btnDone.className = "btn btn-success btn-sm";
     btnDone.textContent = "Concluir";
-    btnDone.addEventListener("click", () => patchAppointment(ag.id, { status: "concluido" }));
+    btnDone.addEventListener("click", () => openPaymentModal(ag));
     actions.appendChild(btnDone);
+  } else if (ag.status === "concluido" && !isPago) {
+    const btnRegPag = document.createElement("button");
+    btnRegPag.type = "button";
+    btnRegPag.className = "btn btn-primary btn-sm";
+    btnRegPag.textContent = "Registrar pagamento";
+    btnRegPag.addEventListener("click", () => openPaymentModal(ag));
+    actions.appendChild(btnRegPag);
   }
 
   const btnEdit = document.createElement("button");
@@ -972,21 +1018,24 @@ function buildAppointmentCard(ag, opts = {}) {
   btnEdit.addEventListener("click", () => openAppointmentModal(ag));
   actions.appendChild(btnEdit);
 
-  const btnToggleIa = document.createElement("button");
-  btnToggleIa.type = "button";
-  btnToggleIa.className = ag.ia_ativa ? "btn btn-warning btn-sm" : "btn btn-outline btn-sm";
-  btnToggleIa.textContent = ag.ia_ativa ? "Pausar IA" : "Ativar IA";
-  btnToggleIa.addEventListener("click", () =>
-    patchAppointment(ag.id, { ia_ativa: !ag.ia_ativa })
-  );
-  actions.appendChild(btnToggleIa);
+  if (ag.status === "confirmado") {
+    const btnToggleIa = document.createElement("button");
+    btnToggleIa.type = "button";
+    btnToggleIa.className = ag.ia_ativa ? "btn btn-warning btn-sm" : "btn btn-outline btn-sm";
+    btnToggleIa.textContent = ag.ia_ativa ? "Pausar IA" : "Ativar IA";
+    btnToggleIa.addEventListener("click", () =>
+      patchAppointment(ag.id, { ia_ativa: !ag.ia_ativa })
+    );
+    actions.appendChild(btnToggleIa);
+  }
 
   if (ag.status !== "cancelado") {
     const btnCancel = document.createElement("button");
     btnCancel.type = "button";
     btnCancel.className = "btn btn-danger btn-sm";
-    btnCancel.textContent = "Cancelar";
-    btnCancel.addEventListener("click", () => patchAppointment(ag.id, { status: "cancelado" }));
+    btnCancel.textContent =
+      ag.status === "concluido" && isPago ? "Cancelar / Estornar" : "Cancelar";
+    btnCancel.addEventListener("click", () => cancelOrReverseAppointment(ag, isPago));
     actions.appendChild(btnCancel);
   }
 
@@ -1002,6 +1051,16 @@ function buildAppointmentCard(ag, opts = {}) {
   card.appendChild(left);
   card.appendChild(actions);
   return card;
+}
+
+async function cancelOrReverseAppointment(ag, isPago) {
+  if (isPago) {
+    const ok = window.confirm(
+      `Cancelar e estornar o atendimento de ${ag.cliente_nome}? O lançamento financeiro deste pagamento também será estornado.`
+    );
+    if (!ok) return;
+  }
+  await patchAppointment(ag.id, { status: "cancelado" });
 }
 
 async function cancelSeriesFuture(serieId) {
@@ -1833,26 +1892,6 @@ async function loadClientes(buscaOverride = null) {
       }
       info.appendChild(telLine);
 
-      const metrics = document.createElement("div");
-      metrics.className = "client-metrics";
-
-      const mAtend = document.createElement("span");
-      mAtend.textContent = `Atendimentos: ${c.total_atendimentos}`;
-      const mGasto = document.createElement("span");
-      mGasto.style.fontWeight = "600";
-      mGasto.style.color = "var(--primary)";
-      mGasto.textContent = `Total gasto: ${c.total_gasto_formatado}`;
-      const mUlt = document.createElement("span");
-      mUlt.textContent = `Último: ${c.ultimo_atendimento_br || "—"}`;
-      const mProx = document.createElement("span");
-      mProx.textContent = `Próximo: ${c.proximo_agendamento_br || "—"}`;
-
-      metrics.appendChild(mAtend);
-      metrics.appendChild(mGasto);
-      metrics.appendChild(mUlt);
-      metrics.appendChild(mProx);
-      info.appendChild(metrics);
-
       left.appendChild(avatar);
       left.appendChild(info);
 
@@ -2306,6 +2345,354 @@ document.getElementById("form-modal-recorrente").addEventListener("submit", asyn
     );
     elModalRec.classList.add("hidden");
     await refreshActiveViews();
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+});
+
+// ============================================================================
+// MODAL: PAGAMENTO (CONCLUIR ATENDIMENTO)
+// ============================================================================
+
+const elModalPag = document.getElementById("modal-pagamento");
+
+function selectPaymentMethodButton(forma) {
+  document.getElementById("pag-forma-valor").value = forma;
+  document.querySelectorAll("#pag-formas-grid .pay-method-btn").forEach((btn) => {
+    btn.classList.toggle("active", btn.getAttribute("data-forma") === forma);
+  });
+}
+
+document.querySelectorAll("#pag-formas-grid .pay-method-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    selectPaymentMethodButton(btn.getAttribute("data-forma") || "Pix");
+  });
+});
+
+function openPaymentModal(ag) {
+  document.getElementById("pag-agendamento-id").value = String(ag.id);
+  const jaConcluido = ag.status === "concluido";
+  document.getElementById("modal-pag-title").textContent = jaConcluido
+    ? "Registrar Pagamento"
+    : "Concluir Atendimento & Pagamento";
+  document.getElementById("btn-pag-salvar").textContent = jaConcluido
+    ? "Salvar pagamento"
+    : "Salvar pagamento e concluir";
+
+  const resumo = document.getElementById("pag-resumo");
+  resumo.innerHTML = "";
+  const linhas = [
+    ["Cliente", ag.cliente_nome],
+    ["Serviço", ag.servico_nome || "Serviço"],
+    ["Data e hora", `${ag.data_br} • ${ag.horario} – ${ag.horario_fim}`],
+    ["Valor do serviço", ag.preco_formatado || formatBRL(ag.preco_centavos || 0)],
+  ];
+  for (const [k, v] of linhas) {
+    const r = document.createElement("div");
+    r.className = "summary-row";
+    const s1 = document.createElement("span");
+    s1.style.color = "var(--text-muted)";
+    s1.textContent = k;
+    const s2 = document.createElement("strong");
+    s2.textContent = v;
+    r.appendChild(s1);
+    r.appendChild(s2);
+    resumo.appendChild(r);
+  }
+
+  const formaInicial = ag.forma_pagamento || "Pix";
+  selectPaymentMethodButton(formaInicial);
+
+  const centavosIniciais =
+    ag.valor_pago_centavos !== null && ag.valor_pago_centavos !== undefined
+      ? ag.valor_pago_centavos
+      : ag.preco_centavos || 0;
+  document.getElementById("pag-valor").value = (centavosIniciais / 100).toFixed(2);
+  document.getElementById("pag-observacao").value = ag.pagamento_observacao || "";
+
+  elModalPag.classList.remove("hidden");
+}
+
+document.getElementById("btn-close-pag-modal").addEventListener("click", () => {
+  elModalPag.classList.add("hidden");
+});
+
+document.getElementById("form-modal-pagamento").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const id = Number(document.getElementById("pag-agendamento-id").value);
+  const forma = document.getElementById("pag-forma-valor").value || "Pix";
+  const valorReais = Number(document.getElementById("pag-valor").value);
+  const observacao = document.getElementById("pag-observacao").value.trim();
+
+  if (Number.isNaN(valorReais) || valorReais < 0) {
+    showToast("Informe um valor válido.", "error");
+    return;
+  }
+
+  try {
+    await apiFetch(`/api/admin/agendamentos/${id}/pagamento`, {
+      method: "POST",
+      body: JSON.stringify({
+        forma_pagamento: forma,
+        valor_pago_centavos: Math.round(valorReais * 100),
+        observacao,
+      }),
+    });
+    elModalPag.classList.add("hidden");
+    showToast(`Atendimento concluído! Pagamento registrado (${forma}).`);
+    await refreshActiveViews();
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+});
+
+// ============================================================================
+// ABA: FINANCEIRO BÁSICO & MODAL DE LANÇAMENTO
+// ============================================================================
+
+function getCurrentMonthBoundsYMD() {
+  const hoje = todaySaoPauloYMD();
+  const [y, m] = hoje.split("-").map(Number);
+  const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  return {
+    inicio: `${y}-${String(m).padStart(2, "0")}-01`,
+    fim: `${y}-${String(m).padStart(2, "0")}-${String(lastDay).padStart(2, "0")}`,
+  };
+}
+
+function ensureFinanceiroDefaultPeriod() {
+  const elIni = document.getElementById("fin-data-inicio");
+  const elFim = document.getElementById("fin-data-fim");
+  if (!elIni.value || !elFim.value) {
+    const b = getCurrentMonthBoundsYMD();
+    elIni.value = b.inicio;
+    elFim.value = b.fim;
+  }
+}
+
+async function loadFinanceiro() {
+  const listEl = document.getElementById("fin-list");
+  const countEl = document.getElementById("fin-count");
+  if (!listEl) return;
+  ensureFinanceiroDefaultPeriod();
+
+  const di = document.getElementById("fin-data-inicio").value;
+  const df = document.getElementById("fin-data-fim").value;
+
+  try {
+    const params = new URLSearchParams({ data_inicio: di, data_fim: df });
+    const data = await apiFetch(`/api/admin/financeiro?${params.toString()}`);
+
+    document.getElementById("fin-total-receitas").textContent = data.total_receitas_formatado;
+    document.getElementById("fin-total-despesas").textContent = data.total_despesas_formatado;
+    const saldoEl = document.getElementById("fin-saldo");
+    saldoEl.textContent = data.saldo_formatado;
+    saldoEl.style.color =
+      data.saldo_centavos < 0
+        ? "var(--danger)"
+        : data.saldo_centavos > 0
+        ? "var(--success)"
+        : "var(--primary)";
+
+    const itens = data.lancamentos || [];
+    countEl.textContent = `${itens.length} lançamento(s) entre ${formatDateBRFromYMD(data.data_inicio)} e ${formatDateBRFromYMD(data.data_fim)}.`;
+    listEl.innerHTML = "";
+
+    if (itens.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "empty-state";
+      empty.textContent = "Nenhum lançamento financeiro neste período.";
+      listEl.appendChild(empty);
+      return;
+    }
+
+    for (const l of itens) {
+      const row = document.createElement("div");
+      row.className = `fin-item tipo-${l.tipo}`;
+
+      const left = document.createElement("div");
+
+      const top = document.createElement("div");
+      top.style.display = "flex";
+      top.style.alignItems = "center";
+      top.style.gap = "8px";
+      top.style.flexWrap = "wrap";
+
+      const tipoBadge = document.createElement("span");
+      tipoBadge.className = `badge badge-${l.tipo}`;
+      tipoBadge.textContent = l.tipo === "receita" ? "Receita" : "Despesa";
+      top.appendChild(tipoBadge);
+
+      const statusBadge = document.createElement("span");
+      statusBadge.className = l.pago ? "badge badge-pago" : "badge badge-warning";
+      statusBadge.textContent = l.pago ? "Pago" : "Pendente";
+      top.appendChild(statusBadge);
+
+      if (l.forma_pagamento) {
+        const fpBadge = document.createElement("span");
+        fpBadge.className = "badge badge-concluido";
+        fpBadge.textContent = l.forma_pagamento;
+        top.appendChild(fpBadge);
+      }
+
+      if (l.agendamento_id) {
+        const agBadge = document.createElement("span");
+        agBadge.className = "badge badge-site";
+        agBadge.textContent = "Atendimento";
+        top.appendChild(agBadge);
+      }
+
+      const desc = document.createElement("div");
+      desc.style.fontWeight = "700";
+      desc.style.marginTop = "5px";
+      desc.textContent = l.descricao;
+
+      const meta = document.createElement("div");
+      meta.style.fontSize = "0.84rem";
+      meta.style.color = "var(--text-muted)";
+      const metaParts = [l.data_br];
+      if (l.cliente_nome && l.servico_nome) {
+        metaParts.push(`${l.cliente_nome} (${l.servico_nome})`);
+      }
+      if (l.observacao) {
+        metaParts.push(l.observacao);
+      }
+      meta.textContent = metaParts.join(" • ");
+
+      left.appendChild(top);
+      left.appendChild(desc);
+      left.appendChild(meta);
+
+      const right = document.createElement("div");
+      right.style.display = "flex";
+      right.style.alignItems = "center";
+      right.style.gap = "10px";
+      right.style.flexWrap = "wrap";
+
+      const valEl = document.createElement("div");
+      valEl.className = `fin-valor ${l.tipo}`;
+      valEl.textContent = `${l.tipo === "despesa" ? "− " : "+ "}${l.valor_formatado}`;
+      right.appendChild(valEl);
+
+      if (!l.agendamento_id) {
+        const btnEdit = document.createElement("button");
+        btnEdit.type = "button";
+        btnEdit.className = "btn btn-outline btn-sm";
+        btnEdit.textContent = "Editar";
+        btnEdit.addEventListener("click", () => openLancamentoModal(l));
+        right.appendChild(btnEdit);
+
+        const btnDel = document.createElement("button");
+        btnDel.type = "button";
+        btnDel.className = "btn btn-danger btn-sm";
+        btnDel.textContent = "Excluir";
+        btnDel.addEventListener("click", async () => {
+          if (!window.confirm(`Excluir o lançamento "${l.descricao}"?`)) return;
+          try {
+            await apiFetch(`/api/admin/financeiro/${l.id}`, { method: "DELETE" });
+            showToast("Lançamento excluído.");
+            await loadFinanceiro();
+          } catch (err) {
+            showToast(err.message, "error");
+          }
+        });
+        right.appendChild(btnDel);
+      }
+
+      row.appendChild(left);
+      row.appendChild(right);
+      listEl.appendChild(row);
+    }
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+}
+
+document.getElementById("form-filtro-financeiro").addEventListener("submit", (e) => {
+  e.preventDefault();
+  loadFinanceiro();
+});
+
+document.getElementById("btn-fin-mes-atual").addEventListener("click", () => {
+  const b = getCurrentMonthBoundsYMD();
+  document.getElementById("fin-data-inicio").value = b.inicio;
+  document.getElementById("fin-data-fim").value = b.fim;
+  loadFinanceiro();
+});
+
+const elModalLanc = document.getElementById("modal-lancamento");
+
+function setLancamentoTipo(tipo) {
+  document.getElementById("lanc-tipo").value = tipo;
+  const btnRec = document.getElementById("btn-lanc-tipo-receita");
+  const btnDesp = document.getElementById("btn-lanc-tipo-despesa");
+  btnRec.className = tipo === "receita" ? "tipo-toggle-btn active-receita" : "tipo-toggle-btn";
+  btnDesp.className = tipo === "despesa" ? "tipo-toggle-btn active-despesa" : "tipo-toggle-btn";
+}
+
+document.getElementById("btn-lanc-tipo-receita").addEventListener("click", () => setLancamentoTipo("receita"));
+document.getElementById("btn-lanc-tipo-despesa").addEventListener("click", () => setLancamentoTipo("despesa"));
+
+function openLancamentoModal(lanc = null) {
+  if (lanc) {
+    document.getElementById("modal-lanc-title").textContent = "Editar Lançamento";
+    document.getElementById("lanc-id").value = String(lanc.id);
+    setLancamentoTipo(lanc.tipo);
+    document.getElementById("lanc-descricao").value = lanc.descricao;
+    document.getElementById("lanc-valor").value = (lanc.valor_centavos / 100).toFixed(2);
+    document.getElementById("lanc-data").value = lanc.data;
+    document.getElementById("lanc-forma").value = lanc.forma_pagamento || "";
+    document.getElementById("lanc-pago").checked = Boolean(lanc.pago);
+    document.getElementById("lanc-observacao").value = lanc.observacao || "";
+  } else {
+    document.getElementById("modal-lanc-title").textContent = "Novo Lançamento";
+    document.getElementById("lanc-id").value = "";
+    setLancamentoTipo("despesa");
+    document.getElementById("lanc-descricao").value = "";
+    document.getElementById("lanc-valor").value = "";
+    document.getElementById("lanc-data").value = todaySaoPauloYMD();
+    document.getElementById("lanc-forma").value = "";
+    document.getElementById("lanc-pago").checked = true;
+    document.getElementById("lanc-observacao").value = "";
+  }
+  elModalLanc.classList.remove("hidden");
+}
+
+document.getElementById("btn-novo-lancamento").addEventListener("click", () => openLancamentoModal(null));
+document.getElementById("btn-close-lanc-modal").addEventListener("click", () => {
+  elModalLanc.classList.add("hidden");
+});
+
+document.getElementById("form-modal-lancamento").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const id = document.getElementById("lanc-id").value;
+  const valorReais = Number(document.getElementById("lanc-valor").value);
+  const payload = {
+    tipo: document.getElementById("lanc-tipo").value,
+    descricao: document.getElementById("lanc-descricao").value.trim(),
+    valor_centavos: Math.round(valorReais * 100),
+    data: document.getElementById("lanc-data").value,
+    pago: document.getElementById("lanc-pago").checked,
+    forma_pagamento: document.getElementById("lanc-forma").value || null,
+    observacao: document.getElementById("lanc-observacao").value.trim(),
+  };
+
+  try {
+    if (id) {
+      await apiFetch(`/api/admin/financeiro/${id}`, {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      });
+      showToast("Lançamento atualizado!");
+    } else {
+      await apiFetch("/api/admin/financeiro", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      showToast("Lançamento salvo no Financeiro!");
+    }
+    elModalLanc.classList.add("hidden");
+    await loadFinanceiro();
   } catch (err) {
     showToast(err.message, "error");
   }

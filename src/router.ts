@@ -22,10 +22,12 @@ import {
   Agendamento,
   Env,
   FiltroAgendamentos,
+  LancamentoFinanceiro,
   Repository,
   Servico,
   SlotConflictError,
   StatusAgendamento,
+  TipoLancamento,
   UsarEmoji,
 } from "./types.ts";
 import {
@@ -105,6 +107,14 @@ function checkCronOrAdminAuth(req: Request, env: Env): Response | null {
   return jsonResponse({ erro: "Não autorizado para disparar lembretes." }, 401);
 }
 
+const FORMAS_PAGAMENTO_VALIDAS = [
+  "Pix",
+  "Dinheiro",
+  "Cartão de crédito",
+  "Cartão de débito",
+  "Transferência",
+] as const;
+
 function formatAgendamentoForView(a: Agendamento) {
   const pIni = toSaoPauloParts(a.inicio);
   const pFim = toSaoPauloParts(a.fim);
@@ -117,6 +127,19 @@ function formatAgendamentoForView(a: Agendamento) {
     horario_fim: pFim.time,
     preco_formatado:
       a.preco_centavos !== undefined ? formatCurrencyBRL(a.preco_centavos) : "",
+    valor_pago_formatado:
+      a.valor_pago_centavos !== null && a.valor_pago_centavos !== undefined
+        ? formatCurrencyBRL(a.valor_pago_centavos)
+        : null,
+  };
+}
+
+function formatLancamentoForView(l: LancamentoFinanceiro) {
+  const [y, m, d] = l.data.split("-");
+  return {
+    ...l,
+    data_br: y && m && d ? `${d}/${m}/${y}` : l.data,
+    valor_formatado: formatCurrencyBRL(l.valor_centavos),
   };
 }
 
@@ -639,22 +662,7 @@ export async function handleApiRequest(
           data_fim: addDaysYMD(dataInicio, diasCount - 1),
           configuracoes: config,
           servicos,
-          agendamentos: agendamentos.map((a) => {
-            const pIni = toSaoPauloParts(a.inicio);
-            const pFim = toSaoPauloParts(a.fim);
-            return {
-              ...a,
-              data: pIni.date,
-              data_br: pIni.dateBR,
-              dia_semana: pIni.weekdayName,
-              horario: pIni.time,
-              horario_fim: pFim.time,
-              preco_formatado:
-                a.preco_centavos !== undefined
-                  ? formatCurrencyBRL(a.preco_centavos)
-                  : "",
-            };
-          }),
+          agendamentos: agendamentos.map(formatAgendamentoForView),
           bloqueios: bloqueios.map((b) => {
             const pIni = toSaoPauloParts(b.inicio);
             const pFim = toSaoPauloParts(b.fim);
@@ -1011,7 +1019,19 @@ export async function handleApiRequest(
             ia_ativa:
               body.ia_ativa !== undefined ? Boolean(body.ia_ativa) : undefined,
             override_bloqueio: novoOverride,
+            // Se cancelar/estornar um atendimento já pago, limpa dados de pagamento
+            ...(novoStatus === "cancelado"
+              ? {
+                  forma_pagamento: null,
+                  valor_pago_centavos: null,
+                  pago_em: null,
+                  pagamento_observacao: "",
+                }
+              : {}),
           });
+          if (novoStatus === "cancelado") {
+            await repo.deleteLancamentoPorAgendamento(id);
+          }
           return jsonResponse({
             agendamento: atualizado ? formatAgendamentoForView(atualizado) : null,
           });
@@ -1021,6 +1041,213 @@ export async function handleApiRequest(
           }
           throw err;
         }
+      }
+
+      // 4.3a Registrar/editar pagamento e concluir agendamento (gera entrada única no Financeiro)
+      const pagMatch = path.match(/^\/api\/admin\/agendamentos\/(\d+)\/pagamento$/);
+      if (pagMatch && method === "POST") {
+        const id = Number(pagMatch[1]);
+        const atual = await repo.getAgendamentoById(id);
+        if (!atual) return jsonResponse({ erro: "Agendamento não encontrado." }, 404);
+        if (atual.status === "cancelado") {
+          return jsonResponse(
+            { erro: "Não é possível registrar pagamento em um agendamento cancelado." },
+            400
+          );
+        }
+
+        const body = (await req.json()) as Record<string, unknown>;
+        const formaPagamento = String(body.forma_pagamento ?? "").trim();
+        const valorPagoCentavos = Math.round(Number(body.valor_pago_centavos));
+        const observacao = String(body.observacao ?? "").trim();
+
+        if (
+          !formaPagamento ||
+          !(FORMAS_PAGAMENTO_VALIDAS as readonly string[]).includes(formaPagamento)
+        ) {
+          return jsonResponse(
+            {
+              erro: `Forma de pagamento inválida. Use: ${FORMAS_PAGAMENTO_VALIDAS.join(", ")}.`,
+            },
+            400
+          );
+        }
+        if (Number.isNaN(valorPagoCentavos) || valorPagoCentavos < 0) {
+          return jsonResponse({ erro: "Valor pago inválido." }, 400);
+        }
+
+        const nowIso = new Date(nowMs).toISOString();
+        const atualizado = await repo.updateAgendamento(id, {
+          status: "concluido",
+          forma_pagamento: formaPagamento,
+          valor_pago_centavos: valorPagoCentavos,
+          pago_em: atual.pago_em ?? nowIso,
+          pagamento_observacao: observacao,
+        });
+        if (!atualizado) {
+          return jsonResponse({ erro: "Falha ao atualizar agendamento." }, 500);
+        }
+
+        const servicoNome = atualizado.servico_nome || "Atendimento";
+        const dataAtendimento = toSaoPauloParts(atualizado.inicio).date;
+        const lancamento = await repo.upsertLancamentoPorAgendamento(id, {
+          tipo: "receita",
+          descricao: `${servicoNome} — ${atualizado.cliente_nome}`,
+          valor_centavos: valorPagoCentavos,
+          data: dataAtendimento,
+          pago: true,
+          forma_pagamento: formaPagamento,
+          observacao,
+        });
+
+        return jsonResponse({
+          agendamento: formatAgendamentoForView(atualizado),
+          lancamento: formatLancamentoForView(lancamento),
+        });
+      }
+
+      // 4.3d Financeiro básico (listar por período, criar lançamento manual, editar, excluir)
+      if (path === "/api/admin/financeiro" && method === "GET") {
+        const hoje = toSaoPauloParts(nowMs).date;
+        const [anoHoje, mesHoje] = hoje.split("-").map(Number);
+        const ultimoDiaMes = new Date(Date.UTC(anoHoje, mesHoje, 0)).getUTCDate();
+        const defaultInicio = `${anoHoje}-${String(mesHoje).padStart(2, "0")}-01`;
+        const defaultFim = `${anoHoje}-${String(mesHoje).padStart(2, "0")}-${String(ultimoDiaMes).padStart(2, "0")}`;
+
+        const dataInicioParam = String(url.searchParams.get("data_inicio") ?? "").trim();
+        const dataFimParam = String(url.searchParams.get("data_fim") ?? "").trim();
+        const dataInicio = isValidDateYMD(dataInicioParam) ? dataInicioParam : defaultInicio;
+        const dataFim = isValidDateYMD(dataFimParam) ? dataFimParam : defaultFim;
+
+        const lancamentos = await repo.listLancamentosRange(dataInicio, dataFim);
+
+        let totalReceitas = 0;
+        let totalDespesas = 0;
+        for (const l of lancamentos) {
+          if (l.tipo === "receita") totalReceitas += l.valor_centavos;
+          else totalDespesas += l.valor_centavos;
+        }
+        const saldo = totalReceitas - totalDespesas;
+
+        return jsonResponse({
+          data_inicio: dataInicio,
+          data_fim: dataFim,
+          total_lancamentos: lancamentos.length,
+          total_receitas_centavos: totalReceitas,
+          total_receitas_formatado: formatCurrencyBRL(totalReceitas),
+          total_despesas_centavos: totalDespesas,
+          total_despesas_formatado: formatCurrencyBRL(totalDespesas),
+          saldo_centavos: saldo,
+          saldo_formatado: formatCurrencyBRL(saldo),
+          lancamentos: lancamentos.map(formatLancamentoForView),
+        });
+      }
+
+      if (path === "/api/admin/financeiro" && method === "POST") {
+        const body = (await req.json()) as Record<string, unknown>;
+        const tipo = String(body.tipo ?? "").trim() as TipoLancamento;
+        const descricao = String(body.descricao ?? "").trim();
+        const valorCentavos = Math.round(Number(body.valor_centavos));
+        const data = String(body.data ?? "").trim();
+        const pago = body.pago !== undefined ? Boolean(body.pago) : true;
+        const formaPagamento = body.forma_pagamento
+          ? String(body.forma_pagamento).trim()
+          : null;
+        const observacao = String(body.observacao ?? "").trim();
+
+        if (tipo !== "receita" && tipo !== "despesa") {
+          return jsonResponse({ erro: "Tipo deve ser receita ou despesa." }, 400);
+        }
+        if (!descricao) {
+          return jsonResponse({ erro: "Informe a descrição do lançamento." }, 400);
+        }
+        if (Number.isNaN(valorCentavos) || valorCentavos < 0) {
+          return jsonResponse({ erro: "Informe um valor válido." }, 400);
+        }
+        if (!isValidDateYMD(data)) {
+          return jsonResponse({ erro: "Informe uma data válida (YYYY-MM-DD)." }, 400);
+        }
+
+        const criado = await repo.createLancamento({
+          tipo,
+          descricao,
+          valor_centavos: valorCentavos,
+          data,
+          pago,
+          forma_pagamento: formaPagamento,
+          observacao,
+          agendamento_id: null,
+        });
+
+        return jsonResponse({ lancamento: formatLancamentoForView(criado) }, 201);
+      }
+
+      const finMatch = path.match(/^\/api\/admin\/financeiro\/(\d+)$/);
+      if (finMatch && method === "PATCH") {
+        const id = Number(finMatch[1]);
+        const atual = await repo.getLancamentoById(id);
+        if (!atual) return jsonResponse({ erro: "Lançamento não encontrado." }, 404);
+
+        const body = (await req.json()) as Record<string, unknown>;
+        const patch: Record<string, unknown> = {};
+
+        if (body.tipo !== undefined) {
+          const t = String(body.tipo);
+          if (t !== "receita" && t !== "despesa") {
+            return jsonResponse({ erro: "Tipo inválido." }, 400);
+          }
+          patch.tipo = t;
+        }
+        if (body.descricao !== undefined) {
+          const d = String(body.descricao).trim();
+          if (!d) return jsonResponse({ erro: "Descrição obrigatória." }, 400);
+          patch.descricao = d;
+        }
+        if (body.valor_centavos !== undefined) {
+          const v = Math.round(Number(body.valor_centavos));
+          if (Number.isNaN(v) || v < 0) {
+            return jsonResponse({ erro: "Valor inválido." }, 400);
+          }
+          patch.valor_centavos = v;
+        }
+        if (body.data !== undefined) {
+          const dt = String(body.data).trim();
+          if (!isValidDateYMD(dt)) {
+            return jsonResponse({ erro: "Data inválida." }, 400);
+          }
+          patch.data = dt;
+        }
+        if (body.pago !== undefined) patch.pago = Boolean(body.pago);
+        if (body.forma_pagamento !== undefined) {
+          patch.forma_pagamento = body.forma_pagamento
+            ? String(body.forma_pagamento).trim()
+            : null;
+        }
+        if (body.observacao !== undefined) {
+          patch.observacao = String(body.observacao).trim();
+        }
+
+        const atualizado = await repo.updateLancamento(id, patch);
+        return jsonResponse({
+          lancamento: atualizado ? formatLancamentoForView(atualizado) : null,
+        });
+      }
+
+      if (finMatch && method === "DELETE") {
+        const id = Number(finMatch[1]);
+        const atual = await repo.getLancamentoById(id);
+        if (!atual) return jsonResponse({ erro: "Lançamento não encontrado." }, 404);
+        if (atual.agendamento_id !== null) {
+          return jsonResponse(
+            {
+              erro: "Este lançamento veio de um agendamento concluído. Para removê-lo, edite ou cancele/estorne o agendamento.",
+            },
+            400
+          );
+        }
+        // Excluir lançamento manual nunca apaga nenhum agendamento
+        const ok = await repo.deleteLancamento(id);
+        return jsonResponse({ removido: ok });
       }
 
       // 4.3b Clientes (listar, ficha com histórico, editar nome/telefone)

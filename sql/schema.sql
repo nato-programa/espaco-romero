@@ -135,3 +135,32 @@ ALTER TABLE agendamentos ADD COLUMN IF NOT EXISTS override_bloqueio BOOLEAN NOT 
 
 CREATE INDEX IF NOT EXISTS idx_agendamentos_sessao_id ON agendamentos (sessao_id) WHERE sessao_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_agendamentos_serie_id ON agendamentos (serie_id) WHERE serie_id IS NOT NULL;
+
+-- ============================================================================
+-- Evolução aditiva: pagamentos em agendamentos e financeiro básico
+-- ============================================================================
+
+ALTER TABLE agendamentos ADD COLUMN IF NOT EXISTS forma_pagamento TEXT NULL;
+ALTER TABLE agendamentos ADD COLUMN IF NOT EXISTS valor_pago_centavos INTEGER NULL;
+ALTER TABLE agendamentos ADD COLUMN IF NOT EXISTS pago_em TIMESTAMPTZ NULL;
+ALTER TABLE agendamentos ADD COLUMN IF NOT EXISTS pagamento_observacao TEXT NOT NULL DEFAULT '';
+
+CREATE TABLE IF NOT EXISTS lancamentos_financeiros (
+  id SERIAL PRIMARY KEY,
+  tipo TEXT NOT NULL CHECK (tipo IN ('receita', 'despesa')),
+  descricao TEXT NOT NULL,
+  valor_centavos INTEGER NOT NULL CHECK (valor_centavos >= 0),
+  data DATE NOT NULL,
+  pago BOOLEAN NOT NULL DEFAULT TRUE,
+  forma_pagamento TEXT NULL,
+  observacao TEXT NOT NULL DEFAULT '',
+  agendamento_id INTEGER NULL REFERENCES agendamentos(id) ON DELETE SET NULL,
+  criado_em TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_lancamentos_agendamento_unico
+  ON lancamentos_financeiros (agendamento_id)
+  WHERE agendamento_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_lancamentos_data
+  ON lancamentos_financeiros (data DESC, id DESC);
