@@ -1056,6 +1056,19 @@ async function executeAssistantTool(
   }
 
   if (name === "criar_agendamento") {
+    const clienteCadastro = await repo.getClienteByTelefone(telefone);
+    if (clienteCadastro?.bloqueado) {
+      const msgBloqueio =
+        "No momento não consigo agendar por aqui. Vou chamar a dona pra te atender diretamente, tá?";
+      ctx.lastBlockedGuidanceReply = msgBloqueio;
+      return {
+        sucesso: false,
+        cliente_bloqueada: true,
+        erro: "Esta cliente está bloqueada no cadastro e não pode fazer novos agendamentos automáticos.",
+        resposta_sugerida: msgBloqueio,
+      };
+    }
+
     const resolved = await resolveRequestedServices(repo, args);
     if (!resolved.ok) {
       return { sucesso: false, erro: resolved.erro };

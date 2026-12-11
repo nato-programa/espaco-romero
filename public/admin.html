@@ -70,22 +70,89 @@
         <button type="button" class="tab-btn" data-tab="tab-assistente">Assistente WhatsApp</button>
       </nav>
 
-      <!-- ABA 1: AGENDA DO DIA E DA SEMANA -->
+      <!-- ABA 1: AGENDA MENSAL, DIA E SEMANA -->
       <section id="tab-agenda" class="tab-panel">
-        <div class="card">
-          <div class="toolbar">
-            <div class="toolbar-group">
-              <button type="button" id="btn-modo-dia" class="btn btn-primary btn-sm">Dia</button>
-              <button type="button" id="btn-modo-semana" class="btn btn-outline btn-sm">Semana</button>
-              <button type="button" id="btn-prev-date" class="btn btn-outline btn-sm">&larr;</button>
-              <input type="date" id="agenda-date" style="width: 155px; padding: 6px 10px;" />
-              <button type="button" id="btn-next-date" class="btn btn-outline btn-sm">&rarr;</button>
-              <button type="button" id="btn-today" class="btn btn-outline btn-sm">Hoje</button>
+        <!-- Calendário Mensal (identidade Espaço Romero) -->
+        <div class="calendar-shell">
+          <div class="calendar-topbar">
+            <div class="calendar-month-nav">
+              <button type="button" id="btn-cal-prev" class="cal-nav-btn" aria-label="Mês anterior">&lsaquo;</button>
+              <div id="cal-month-label" class="calendar-month-title">Dezembro de 2026</div>
+              <button type="button" id="btn-cal-next" class="cal-nav-btn" aria-label="Próximo mês">&rsaquo;</button>
             </div>
+
+            <div class="calendar-controls">
+              <button type="button" id="btn-modo-dia" class="cal-pill-btn active">Dia</button>
+              <button type="button" id="btn-modo-semana" class="cal-pill-btn">Semana</button>
+              <button type="button" id="btn-prev-date" class="cal-pill-btn" title="Período anterior">&larr;</button>
+              <input type="date" id="agenda-date" class="cal-date-input" aria-label="Escolher data" />
+              <button type="button" id="btn-next-date" class="cal-pill-btn" title="Próximo período">&rarr;</button>
+              <button type="button" id="btn-today" class="cal-pill-btn">Hoje</button>
+            </div>
+          </div>
+
+          <div class="calendar-weekdays">
+            <span>dom.</span>
+            <span>seg.</span>
+            <span>ter.</span>
+            <span>qua.</span>
+            <span>qui.</span>
+            <span>sex.</span>
+            <span>sáb.</span>
+          </div>
+          <div id="calendar-grid" class="calendar-grid"></div>
+
+          <div class="calendar-legend">
+            <span class="legend-item"><span class="cal-dot-ag"></span> Agendamentos</span>
+            <span class="legend-item"><span class="cal-dot-bl"></span> Bloqueios</span>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="agenda-day-header">
+            <div>
+              <h2 id="agenda-period-label" class="agenda-day-title"></h2>
+              <div id="agenda-period-sub" class="agenda-day-subtitle"></div>
+            </div>
+
+            <div class="day-kpi-row">
+              <div class="day-kpi-card">
+                <span class="kpi-icon wine" aria-hidden="true">&#128197;</span>
+                <div>
+                  <div class="kpi-label">Agendamentos</div>
+                  <div id="kpi-day-count" class="kpi-value">0</div>
+                  <div id="kpi-day-count-sub" class="kpi-sub">Total do dia</div>
+                </div>
+              </div>
+
+              <div class="day-kpi-card">
+                <span class="kpi-icon green" aria-hidden="true">R$</span>
+                <div>
+                  <div class="kpi-label">Receita prevista</div>
+                  <div id="kpi-day-revenue" class="kpi-value">R$ 0,00</div>
+                  <div class="kpi-sub">Soma dos serviços</div>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                id="btn-toggle-revenue"
+                class="kpi-eye-btn"
+                title="Ocultar ou mostrar receita prevista"
+                aria-label="Ocultar ou mostrar receita prevista"
+              >
+                Ocultar
+              </button>
+            </div>
+          </div>
+
+          <div class="toolbar" style="margin-bottom: 14px;">
             <div class="toolbar-group">
               <button type="button" id="btn-send-reminders" class="btn btn-outline btn-sm">
                 Enviar lembretes de amanhã
               </button>
+            </div>
+            <div class="toolbar-group">
               <button type="button" id="btn-new-recurring" class="btn btn-outline btn-sm">
                 + Recorrente
               </button>
@@ -95,7 +162,6 @@
             </div>
           </div>
 
-          <h3 id="agenda-period-label" style="font-size: 1rem; margin-bottom: 12px; color: var(--text-muted);"></h3>
           <div id="agenda-list"></div>
         </div>
       </section>
@@ -410,39 +476,95 @@
   <!-- Modal Ficha do Cliente -->
   <div id="modal-cliente" class="modal-backdrop hidden">
     <div class="modal-card wide">
-      <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 12px;">
-        <h2 id="modal-cli-title" class="section-title">Ficha da Cliente</h2>
+      <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; margin-bottom: 12px;">
+        <div class="client-header-row" style="margin-bottom: 0;">
+          <div id="cli-ficha-avatar" class="client-avatar">C</div>
+          <div>
+            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+              <h2 id="modal-cli-title" class="section-title" style="font-family: Georgia, 'Times New Roman', serif;">Ficha da Cliente</h2>
+              <span id="cli-ficha-blocked-badge" class="badge badge-blocked hidden">Bloqueada</span>
+            </div>
+            <div id="cli-ficha-contact" style="font-size: 0.86rem; color: var(--text-muted); margin-top: 2px;"></div>
+            <div id="cli-ficha-birth" style="font-size: 0.82rem; color: var(--text-muted); margin-top: 2px;"></div>
+          </div>
+        </div>
         <button type="button" id="btn-close-cli-modal" class="btn btn-outline btn-sm">Fechar</button>
       </div>
 
-      <div id="cli-ficha-metrics" class="summary-box"></div>
+      <!-- Totais da cliente -->
+      <div id="cli-ficha-metrics" class="client-kpi-grid"></div>
 
-      <form id="form-editar-cliente" style="margin-bottom: 14px;">
-        <input type="hidden" id="cli-edit-id" />
-        <div class="form-grid">
-          <div class="field" style="margin-bottom: 8px;">
-            <label for="cli-edit-nome">Nome</label>
-            <input type="text" id="cli-edit-nome" required minlength="2" />
-          </div>
-          <div class="field" style="margin-bottom: 8px;">
-            <label for="cli-edit-telefone">Telefone / WhatsApp</label>
-            <input type="tel" id="cli-edit-telefone" required />
-          </div>
-        </div>
-        <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
-          <span style="font-size: 0.78rem; color: var(--text-muted);">
-            Alterações atualizam os agendamentos futuros sem apagar o histórico.
-          </span>
-          <button type="submit" class="btn btn-primary btn-sm">Salvar dados</button>
-        </div>
-      </form>
-
-      <div class="toolbar-group" style="margin-bottom: 14px;">
-        <button type="button" id="btn-cli-novo-ag" class="btn btn-primary btn-sm">+ Novo agendamento</button>
-        <button type="button" id="btn-cli-recorrente" class="btn btn-outline btn-sm">+ Agendamento recorrente</button>
+      <!-- Menu de ações da ficha -->
+      <div class="ficha-menu">
+        <button type="button" id="btn-cli-toggle-edit" class="ficha-action-btn">
+          <span>&#9998;</span><span>Editar cliente</span>
+        </button>
+        <button type="button" id="btn-cli-ver-hist" class="ficha-action-btn">
+          <span>&#128197;</span><span>Ver histórico</span>
+        </button>
+        <button type="button" id="btn-cli-toggle-notas" class="ficha-action-btn">
+          <span>&#128221;</span><span>Adicionar anotação</span>
+        </button>
+        <button type="button" id="btn-cli-novo-ag" class="ficha-action-btn">
+          <span>+</span><span>Agendar novo atendimento</span>
+        </button>
+        <button type="button" id="btn-cli-recorrente" class="ficha-action-btn">
+          <span>&#8635;</span><span>Criar agendamento recorrente</span>
+        </button>
+        <button type="button" id="btn-cli-toggle-bloquear" class="ficha-action-btn danger-outline">
+          <span>&#128274;</span><span id="cli-bloquear-label">Bloquear cliente</span>
+        </button>
       </div>
 
-      <h3 style="font-size: 0.94rem; margin-bottom: 8px;">Histórico completo de agendamentos</h3>
+      <!-- Painel expansível: Editar cliente -->
+      <div id="cli-panel-edit" class="ficha-panel-box hidden">
+        <h3 style="font-size: 0.92rem; margin-bottom: 10px;">Editar dados da cliente</h3>
+        <form id="form-editar-cliente">
+          <input type="hidden" id="cli-edit-id" />
+          <div class="form-grid">
+            <div class="field" style="margin-bottom: 8px;">
+              <label for="cli-edit-nome">Nome</label>
+              <input type="text" id="cli-edit-nome" required minlength="2" />
+            </div>
+            <div class="field" style="margin-bottom: 8px;">
+              <label for="cli-edit-telefone">Telefone / WhatsApp</label>
+              <input type="tel" id="cli-edit-telefone" required />
+            </div>
+          </div>
+          <div class="field" style="margin-bottom: 10px; max-width: 240px;">
+            <label for="cli-edit-nascimento">Data de nascimento (opcional)</label>
+            <input type="date" id="cli-edit-nascimento" />
+          </div>
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
+            <span style="font-size: 0.78rem; color: var(--text-muted);">
+              Alterações de nome/telefone atualizam os agendamentos futuros sem apagar o histórico.
+            </span>
+            <button type="submit" class="btn btn-primary btn-sm">Salvar dados</button>
+          </div>
+        </form>
+      </div>
+
+      <!-- Painel expansível: Anotações da cliente -->
+      <div id="cli-panel-notas" class="ficha-panel-box hidden">
+        <h3 style="font-size: 0.92rem; margin-bottom: 8px;">Anotações da cliente</h3>
+        <form id="form-anotacoes-cliente">
+          <div class="field" style="margin-bottom: 8px;">
+            <textarea
+              id="cli-anotacoes-texto"
+              rows="3"
+              placeholder="Ex: Prefere formato amendoado, alergia a algum produto, observações de atendimento..."
+            ></textarea>
+          </div>
+          <div style="display: flex; justify-content: flex-end;">
+            <button type="submit" class="btn btn-primary btn-sm">Salvar anotação</button>
+          </div>
+        </form>
+      </div>
+
+      <!-- Prévia rápida de anotação existente quando painel estiver recolhido -->
+      <div id="cli-anotacao-preview" class="summary-box hidden" style="font-size: 0.85rem;"></div>
+
+      <h3 id="cli-historico-heading" style="font-size: 0.95rem; margin-bottom: 8px;">Histórico de atendimentos</h3>
       <div id="cli-ficha-historico"></div>
     </div>
   </div>
@@ -504,7 +626,7 @@
         <div class="field" style="flex-direction: row; align-items: center; gap: 8px;">
           <input type="checkbox" id="rec-override" style="width: auto;" />
           <label for="rec-override" style="margin: 0; font-weight: 500;">
-            Permitir override de bloqueio/almoço/folga nesta série (nunca sobrescreve outro agendamento)
+            Permitir exceção em bloqueio/almoço/folga nesta série (nunca sobrescreve outro agendamento)
           </label>
         </div>
 

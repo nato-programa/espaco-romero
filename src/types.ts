@@ -54,8 +54,19 @@ export interface Cliente {
   id: number;
   nome: string;
   telefone: string;
+  data_nascimento: string | null; // YYYY-MM-DD ou null
+  anotacoes: string;
+  bloqueado: boolean;
   criado_em: string;
   atualizado_em: string;
+}
+
+export interface AtualizarClienteInput {
+  nome?: string;
+  telefone?: string;
+  data_nascimento?: string | null;
+  anotacoes?: string;
+  bloqueado?: boolean;
 }
 
 export interface ClienteResumo extends Cliente {
@@ -190,7 +201,7 @@ export interface Repository {
   upsertClienteByTelefone(telefone: string, nome: string): Promise<Cliente>;
   updateCliente(
     id: number,
-    patch: { nome?: string; telefone?: string },
+    patch: AtualizarClienteInput,
     nowIso: string
   ): Promise<Cliente | null>;
 

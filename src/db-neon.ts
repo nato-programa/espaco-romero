@@ -3,6 +3,7 @@ import { normalizePhone, phoneMatchVariants } from "./scheduling.ts";
 import {
   Agendamento,
   AtualizarAgendamentoInput,
+  AtualizarClienteInput,
   Bloqueio,
   Cliente,
   ClienteResumo,
@@ -93,11 +94,22 @@ function mapAgendamento(row: Record<string, unknown>): Agendamento {
   };
 }
 
+function toDateYMDNullable(val: unknown): string | null {
+  if (!val) return null;
+  if (val instanceof Date) return val.toISOString().slice(0, 10);
+  const s = String(val).trim();
+  if (!s) return null;
+  return s.slice(0, 10);
+}
+
 function mapCliente(row: Record<string, unknown>): Cliente {
   return {
     id: Number(row.id),
     nome: String(row.nome),
     telefone: String(row.telefone),
+    data_nascimento: toDateYMDNullable(row.data_nascimento),
+    anotacoes: String(row.anotacoes ?? ""),
+    bloqueado: Boolean(row.bloqueado ?? false),
     criado_em: toIso(row.criado_em),
     atualizado_em: toIso(row.atualizado_em),
   };
@@ -139,13 +151,14 @@ function computeClienteResumos(
       if (a.status === "cancelado") continue;
 
       totalAtendimentos++;
+      // Total gasto soma todos os agendamentos confirmados + concluídos (exclui apenas cancelados)
+      totalGastoCentavos += Number(a.preco_centavos ?? 0);
       const iniMs = Date.parse(a.inicio);
       const fimMs = Date.parse(a.fim);
       const realizado = a.status === "concluido" || (a.status === "confirmado" && fimMs <= nowMs);
 
       if (realizado) {
         totalRealizados++;
-        totalGastoCentavos += Number(a.preco_centavos ?? 0);
         if (!ultimoAtendimento || iniMs > Date.parse(ultimoAtendimento)) {
           ultimoAtendimento = a.inicio;
         }
@@ -617,7 +630,7 @@ export class NeonRepository implements Repository {
 
   async listClientesComResumo(nowIso: string, busca?: string): Promise<ClienteResumo[]> {
     const [clientesRows, agendamentos] = await Promise.all([
-      this.sql`SELECT id, nome, telefone, criado_em, atualizado_em FROM clientes ORDER BY LOWER(nome) ASC`,
+      this.sql`SELECT id, nome, telefone, data_nascimento, anotacoes, bloqueado, criado_em, atualizado_em FROM clientes ORDER BY LOWER(nome) ASC`,
       this.listAllAgendamentos(),
     ]);
     const clientes = (clientesRows as Record<string, unknown>[]).map(mapCliente);
@@ -626,7 +639,7 @@ export class NeonRepository implements Repository {
 
   async getClienteById(id: number): Promise<Cliente | null> {
     const rows = await this.sql`
-      SELECT id, nome, telefone, criado_em, atualizado_em
+      SELECT id, nome, telefone, data_nascimento, anotacoes, bloqueado, criado_em, atualizado_em
       FROM clientes
       WHERE id = ${id}
       LIMIT 1
@@ -639,7 +652,7 @@ export class NeonRepository implements Repository {
     const variants = phoneMatchVariants(telefone);
     if (variants.length === 0) return null;
     const rows = await this.sql`
-      SELECT id, nome, telefone, criado_em, atualizado_em
+      SELECT id, nome, telefone, data_nascimento, anotacoes, bloqueado, criado_em, atualizado_em
       FROM clientes
       WHERE telefone = ANY(${variants})
       ORDER BY id ASC
@@ -659,7 +672,7 @@ export class NeonRepository implements Repository {
           UPDATE clientes
           SET nome = ${nomeLimpo}, atualizado_em = NOW()
           WHERE id = ${existente.id}
-          RETURNING id, nome, telefone, criado_em, atualizado_em
+          RETURNING id, nome, telefone, data_nascimento, anotacoes, bloqueado, criado_em, atualizado_em
         `;
         return mapCliente((updated as Record<string, unknown>[])[0]);
       }
@@ -670,14 +683,14 @@ export class NeonRepository implements Repository {
       INSERT INTO clientes (nome, telefone)
       VALUES (${nomeLimpo || "Cliente"}, ${norm})
       ON CONFLICT (telefone) DO UPDATE SET atualizado_em = NOW()
-      RETURNING id, nome, telefone, criado_em, atualizado_em
+      RETURNING id, nome, telefone, data_nascimento, anotacoes, bloqueado, criado_em, atualizado_em
     `;
     return mapCliente((rows as Record<string, unknown>[])[0]);
   }
 
   async updateCliente(
     id: number,
-    patch: { nome?: string; telefone?: string },
+    patch: AtualizarClienteInput,
     nowIso: string
   ): Promise<Cliente | null> {
     const atual = await this.getClienteById(id);
@@ -688,6 +701,16 @@ export class NeonRepository implements Repository {
       patch.telefone !== undefined
         ? normalizePhone(patch.telefone)
         : atual.telefone;
+    const novaDataNasc =
+      patch.data_nascimento !== undefined
+        ? patch.data_nascimento && patch.data_nascimento.trim()
+          ? patch.data_nascimento.trim()
+          : null
+        : atual.data_nascimento;
+    const novasAnotacoes =
+      patch.anotacoes !== undefined ? patch.anotacoes.trim() : atual.anotacoes;
+    const novoBloqueado =
+      patch.bloqueado !== undefined ? Boolean(patch.bloqueado) : atual.bloqueado;
 
     if (!novoNome || !novoTel) {
       throw new Error("Nome e telefone são obrigatórios.");
@@ -705,22 +728,27 @@ export class NeonRepository implements Repository {
       UPDATE clientes
       SET nome = ${novoNome},
           telefone = ${novoTel},
+          data_nascimento = ${novaDataNasc}::date,
+          anotacoes = ${novasAnotacoes},
+          bloqueado = ${novoBloqueado},
           atualizado_em = NOW()
       WHERE id = ${id}
-      RETURNING id, nome, telefone, criado_em, atualizado_em
+      RETURNING id, nome, telefone, data_nascimento, anotacoes, bloqueado, criado_em, atualizado_em
     `;
 
-    // Atualiza APENAS os agendamentos futuros do telefone antigo, preservando todo o histórico passado
-    const oldVariants = phoneMatchVariants(atual.telefone);
-    if (oldVariants.length > 0) {
-      await this.sql`
-        UPDATE agendamentos
-        SET cliente_nome = ${novoNome},
-            cliente_telefone = ${novoTel}
-        WHERE cliente_telefone = ANY(${oldVariants})
-          AND status = 'confirmado'
-          AND inicio >= ${nowIso}::timestamptz
-      `;
+    // Atualiza APENAS os agendamentos futuros do telefone antigo se nome ou telefone mudou
+    if (novoNome !== atual.nome || novoTel !== atual.telefone) {
+      const oldVariants = phoneMatchVariants(atual.telefone);
+      if (oldVariants.length > 0) {
+        await this.sql`
+          UPDATE agendamentos
+          SET cliente_nome = ${novoNome},
+              cliente_telefone = ${novoTel}
+          WHERE cliente_telefone = ANY(${oldVariants})
+            AND status = 'confirmado'
+            AND inicio >= ${nowIso}::timestamptz
+        `;
+      }
     }
 
     return mapCliente((updatedRows as Record<string, unknown>[])[0]);

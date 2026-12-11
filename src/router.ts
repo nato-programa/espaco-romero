@@ -288,6 +288,17 @@ export async function handleApiRequest(
         );
       }
 
+      // Verifica se a cliente está bloqueada pela administradora
+      const clienteExistente = await repo.getClienteByTelefone(clienteTelefone);
+      if (clienteExistente?.bloqueado) {
+        return jsonResponse(
+          {
+            erro: "Não foi possível concluir seu agendamento online. Por favor, entre em contato diretamente com o Espaço Romero.",
+          },
+          403
+        );
+      }
+
       const [servicosCarregados, config] = await Promise.all([
         Promise.all(rawIds.map((sid) => repo.getServicoById(sid))),
         repo.getConfiguracoes(),
@@ -614,8 +625,8 @@ export async function handleApiRequest(
 
         const [agendamentos, bloqueios, config, servicos, conversas] =
           await Promise.all([
-            repo.listAgendamentosRange(startBounds.startIso, endBounds.endIso),
-            repo.listBloqueiosRange(startBounds.startIso, endBounds.endIso),
+            repo.listAgendamentosRange(startBounds.startIso, endBounds.startIso),
+            repo.listBloqueiosRange(startBounds.startIso, endBounds.startIso),
             repo.getConfiguracoes(),
             repo.listServicos(false),
             repo.listConversasRecentes(40),
@@ -658,6 +669,83 @@ export async function handleApiRequest(
             };
           }),
           conversas_pausadas: conversas.filter((c) => !c.ia_ativa),
+        });
+      }
+
+      // 4.1a Resumo mensal para o calendário da Agenda (contagem de agendamentos, receita prevista e bloqueios por dia)
+      if (path === "/api/admin/agenda-mes" && method === "GET") {
+        const hojeParts = toSaoPauloParts(nowMs);
+        const ano = Number(url.searchParams.get("ano")) || Number(hojeParts.date.slice(0, 4));
+        const mes = Number(url.searchParams.get("mes")) || Number(hojeParts.date.slice(5, 7));
+
+        if (!Number.isInteger(ano) || ano < 2020 || ano > 2100 || !Number.isInteger(mes) || mes < 1 || mes > 12) {
+          return jsonResponse({ erro: "Ano ou mês inválidos." }, 400);
+        }
+
+        const mesPad = String(mes).padStart(2, "0");
+        const lastDay = new Date(Date.UTC(ano, mes, 0)).getUTCDate();
+        const dataInicio = `${ano}-${mesPad}-01`;
+        const dataFim = `${ano}-${mesPad}-${String(lastDay).padStart(2, "0")}`;
+        const dataFimExclusiva = addDaysYMD(dataFim, 1);
+
+        const startBounds = getDayBoundsIso(dataInicio);
+        const endBounds = getDayBoundsIso(dataFimExclusiva);
+
+        const [agendamentos, bloqueios] = await Promise.all([
+          repo.listAgendamentosRange(startBounds.startIso, endBounds.startIso),
+          repo.listBloqueiosRange(startBounds.startIso, endBounds.startIso),
+        ]);
+
+        const dias: Record<
+          string,
+          {
+            total_agendamentos: number;
+            receita_centavos: number;
+            tem_bloqueio: boolean;
+            total_bloqueios: number;
+          }
+        > = {};
+
+        const ensureDia = (ymd: string) => {
+          if (!dias[ymd]) {
+            dias[ymd] = {
+              total_agendamentos: 0,
+              receita_centavos: 0,
+              tem_bloqueio: false,
+              total_bloqueios: 0,
+            };
+          }
+          return dias[ymd];
+        };
+
+        for (const a of agendamentos) {
+          if (a.status === "cancelado") continue;
+          const ymd = toSaoPauloParts(a.inicio).date;
+          if (ymd < dataInicio || ymd > dataFim) continue;
+          const entry = ensureDia(ymd);
+          entry.total_agendamentos++;
+          entry.receita_centavos += Number(a.preco_centavos ?? 0);
+        }
+
+        for (const b of bloqueios) {
+          const dIni = toSaoPauloParts(b.inicio).date;
+          const dFim = toSaoPauloParts(b.fim).date;
+          let cur = dIni < dataInicio ? dataInicio : dIni;
+          const limit = dFim > dataFim ? dataFim : dFim;
+          while (cur <= limit) {
+            const entry = ensureDia(cur);
+            entry.tem_bloqueio = true;
+            entry.total_bloqueios++;
+            cur = addDaysYMD(cur, 1);
+          }
+        }
+
+        return jsonResponse({
+          ano,
+          mes,
+          data_inicio: dataInicio,
+          data_fim: dataFim,
+          dias,
         });
       }
 
@@ -991,11 +1079,34 @@ export async function handleApiRequest(
 
       if (cliMatch && method === "PATCH") {
         const id = Number(cliMatch[1]);
-        const body = (await req.json()) as { nome?: string; telefone?: string };
+        const body = (await req.json()) as {
+          nome?: string;
+          telefone?: string;
+          data_nascimento?: string | null;
+          anotacoes?: string;
+          bloqueado?: boolean;
+        };
+        if (
+          body.data_nascimento !== undefined &&
+          body.data_nascimento !== null &&
+          body.data_nascimento !== "" &&
+          !isValidDateYMD(String(body.data_nascimento))
+        ) {
+          return jsonResponse(
+            { erro: "Data de nascimento inválida (use YYYY-MM-DD)." },
+            400
+          );
+        }
         try {
           const atualizado = await repo.updateCliente(
             id,
-            { nome: body.nome, telefone: body.telefone },
+            {
+              nome: body.nome,
+              telefone: body.telefone,
+              data_nascimento: body.data_nascimento,
+              anotacoes: body.anotacoes,
+              bloqueado: body.bloqueado,
+            },
             new Date(nowMs).toISOString()
           );
           if (!atualizado) {

@@ -2,6 +2,7 @@ import { normalizePhone, phoneMatchVariants } from "./scheduling.ts";
 import {
   Agendamento,
   AtualizarAgendamentoInput,
+  AtualizarClienteInput,
   Bloqueio,
   Cliente,
   ClienteResumo,
@@ -310,6 +311,9 @@ export class InMemoryRepository implements Repository {
         id: this.nextClienteId++,
         nome: nomeEscolhido,
         telefone: tel,
+        data_nascimento: null,
+        anotacoes: "",
+        bloqueado: false,
         criado_em: new Date().toISOString(),
         atualizado_em: new Date().toISOString(),
       });
@@ -431,13 +435,14 @@ export class InMemoryRepository implements Repository {
         if (a.status === "cancelado") continue;
 
         totalAtendimentos++;
+        // Total gasto soma todos os agendamentos confirmados + concluídos (exclui apenas cancelados)
+        totalGastoCentavos += Number(a.preco_centavos ?? 0);
         const iniMs = Date.parse(a.inicio);
         const fimMs = Date.parse(a.fim);
         const realizado = a.status === "concluido" || (a.status === "confirmado" && fimMs <= nowMs);
 
         if (realizado) {
           totalRealizados++;
-          totalGastoCentavos += Number(a.preco_centavos ?? 0);
           if (!ultimoAtendimento || iniMs > Date.parse(ultimoAtendimento)) {
             ultimoAtendimento = a.inicio;
           }
@@ -489,6 +494,9 @@ export class InMemoryRepository implements Repository {
       id: this.nextClienteId++,
       nome: nomeLimpo || "Cliente",
       telefone: norm,
+      data_nascimento: null,
+      anotacoes: "",
+      bloqueado: false,
       criado_em: new Date().toISOString(),
       atualizado_em: new Date().toISOString(),
     };
@@ -498,7 +506,7 @@ export class InMemoryRepository implements Repository {
 
   async updateCliente(
     id: number,
-    patch: { nome?: string; telefone?: string },
+    patch: AtualizarClienteInput,
     nowIso: string
   ): Promise<Cliente | null> {
     const idx = this.clientes.findIndex((c) => c.id === id);
@@ -509,6 +517,16 @@ export class InMemoryRepository implements Repository {
       patch.telefone !== undefined
         ? normalizePhone(patch.telefone)
         : atual.telefone;
+    const novaDataNasc =
+      patch.data_nascimento !== undefined
+        ? patch.data_nascimento && patch.data_nascimento.trim()
+          ? patch.data_nascimento.trim()
+          : null
+        : atual.data_nascimento;
+    const novasAnotacoes =
+      patch.anotacoes !== undefined ? patch.anotacoes.trim() : atual.anotacoes;
+    const novoBloqueado =
+      patch.bloqueado !== undefined ? Boolean(patch.bloqueado) : atual.bloqueado;
 
     if (!novoNome || !novoTel) {
       throw new Error("Nome e telefone são obrigatórios.");
@@ -528,18 +546,23 @@ export class InMemoryRepository implements Repository {
       ...atual,
       nome: novoNome,
       telefone: novoTel,
+      data_nascimento: novaDataNasc,
+      anotacoes: novasAnotacoes,
+      bloqueado: novoBloqueado,
       atualizado_em: new Date().toISOString(),
     };
 
-    // Atualiza apenas agendamentos futuros, preservando histórico passado
-    for (const a of this.agendamentos) {
-      if (
-        oldVariants.has(a.cliente_telefone) &&
-        a.status === "confirmado" &&
-        Date.parse(a.inicio) >= nowMs
-      ) {
-        a.cliente_nome = novoNome;
-        a.cliente_telefone = novoTel;
+    // Atualiza apenas agendamentos futuros se nome ou telefone mudou
+    if (novoNome !== atual.nome || novoTel !== atual.telefone) {
+      for (const a of this.agendamentos) {
+        if (
+          oldVariants.has(a.cliente_telefone) &&
+          a.status === "confirmado" &&
+          Date.parse(a.inicio) >= nowMs
+        ) {
+          a.cliente_nome = novoNome;
+          a.cliente_telefone = novoTel;
+        }
       }
     }
 

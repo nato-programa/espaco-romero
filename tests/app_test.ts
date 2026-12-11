@@ -2747,5 +2747,162 @@ Deno.test("26. Sessão pelo WhatsApp: cliente pede manicure mão e pé juntos ->
   assert(ags[0].sessao_id !== null && ags[0].sessao_id === ags[1].sessao_id);
 });
 
+Deno.test("27. Total gasto soma agendamentos confirmados + concluídos (mesmo futuros), último atendimento fica null se nenhum foi concluído", async () => {
+  const repo = new InMemoryRepository();
+  const env = createTestEnv();
+
+  // 2 agendamentos FUTUROS confirmados (como os 41 reais do banco):
+  // Esmaltação em gel (R$ 70,00 = 7000) + Manutenção (R$ 110,00 = 11000) => total R$ 180,00 (18000)
+  await repo.createAgendamento({
+    cliente_nome: "Érica Rodrigues",
+    cliente_telefone: "5516996038420",
+    servico_id: 5, // Esmaltação em gel 7000
+    inicio: saoPauloLocalToIso("2026-12-11", "09:30"),
+    fim: saoPauloLocalToIso("2026-12-11", "11:00"),
+    status: "confirmado",
+    origem: "site",
+  });
+  await repo.createAgendamento({
+    cliente_nome: "Érica Rodrigues",
+    cliente_telefone: "5516996038420",
+    servico_id: 2, // Manutenção de alongamento 11000
+    inicio: saoPauloLocalToIso("2026-12-22", "14:00"),
+    fim: saoPauloLocalToIso("2026-12-22", "16:00"),
+    status: "confirmado",
+    origem: "site",
+  });
+  // Um agendamento cancelado NÃO entra no total gasto nem no total de atendimentos
+  await repo.createAgendamento({
+    cliente_nome: "Érica Rodrigues",
+    cliente_telefone: "5516996038420",
+    servico_id: 1, // Alongamento 17000 (cancelado)
+    inicio: saoPauloLocalToIso("2026-12-23", "14:00"),
+    fim: saoPauloLocalToIso("2026-12-23", "16:30"),
+    status: "cancelado",
+    origem: "site",
+  });
+
+  const res = await handleApiRequest(
+    new Request("https://espaco-romero.pages.dev/api/admin/clientes?busca=Érica", {
+      headers: { "X-Admin-Password": env.ADMIN_PASSWORD! },
+    }),
+    { env, repo, nowMs: () => FIXED_NOW_MS }
+  );
+  assertEquals(res.status, 200);
+  const data = await res.json();
+  assertEquals(data.clientes.length, 1);
+  assertEquals(data.clientes[0].total_atendimentos, 2);
+  assertEquals(data.clientes[0].total_gasto_centavos, 18000);
+  assertEquals(data.clientes[0].total_gasto_formatado, "R$ 180,00");
+  assertEquals(data.clientes[0].ultimo_atendimento, null);
+  assertEquals(data.clientes[0].ultimo_atendimento_br, null);
+  assert(Boolean(data.clientes[0].proximo_agendamento_br));
+});
+
+Deno.test("28. Agenda mensal (/api/admin/agenda-mes) retorna marcações de agendamentos, receita prevista e bloqueios por dia", async () => {
+  const repo = new InMemoryRepository();
+  const env = createTestEnv();
+
+  await repo.createAgendamento({
+    cliente_nome: "Karina",
+    cliente_telefone: "5514981229555",
+    servico_id: 3, // Blindagem R$ 90,00
+    inicio: saoPauloLocalToIso("2026-12-11", "09:00"),
+    fim: saoPauloLocalToIso("2026-12-11", "10:30"),
+    origem: "site",
+  });
+  await repo.createAgendamento({
+    cliente_nome: "Érica",
+    cliente_telefone: "5516996038420",
+    servico_id: 5, // Esmaltação R$ 70,00
+    inicio: saoPauloLocalToIso("2026-12-11", "10:30"),
+    fim: saoPauloLocalToIso("2026-12-11", "12:00"),
+    origem: "site",
+  });
+  await repo.createBloqueio({
+    inicio: saoPauloLocalToIso("2026-12-15", "14:00"),
+    fim: saoPauloLocalToIso("2026-12-15", "16:00"),
+    motivo: "compromisso",
+  });
+
+  const res = await handleApiRequest(
+    new Request("https://espaco-romero.pages.dev/api/admin/agenda-mes?ano=2026&mes=12", {
+      headers: { "X-Admin-Password": env.ADMIN_PASSWORD! },
+    }),
+    { env, repo, nowMs: () => FIXED_NOW_MS }
+  );
+  assertEquals(res.status, 200);
+  const data = await res.json();
+  assertEquals(data.dias["2026-12-11"].total_agendamentos, 2);
+  assertEquals(data.dias["2026-12-11"].receita_centavos, 16000);
+  assertEquals(data.dias["2026-12-11"].tem_bloqueio, false);
+  assertEquals(data.dias["2026-12-15"].tem_bloqueio, true);
+  assertEquals(data.dias["2026-12-15"].total_agendamentos, 0);
+
+  // Regressão: /api/admin/agenda em modo=dia NÃO pode vazar agendamentos do dia seguinte
+  await repo.createAgendamento({
+    cliente_nome: "Dia Seguinte",
+    cliente_telefone: "5514999998888",
+    servico_id: 1,
+    inicio: saoPauloLocalToIso("2026-12-12", "10:00"),
+    fim: saoPauloLocalToIso("2026-12-12", "12:30"),
+    origem: "site",
+  });
+  const diaRes = await handleApiRequest(
+    new Request("https://espaco-romero.pages.dev/api/admin/agenda?data=2026-12-11&modo=dia", {
+      headers: { "X-Admin-Password": env.ADMIN_PASSWORD! },
+    }),
+    { env, repo, nowMs: () => FIXED_NOW_MS }
+  );
+  assertEquals(diaRes.status, 200);
+  const diaData = await diaRes.json();
+  assertEquals(diaData.agendamentos.length, 2, "Agenda do dia 11/12 não pode incluir agendamentos do dia 12/12");
+});
+
+Deno.test("29. Ficha do cliente: anotações, data de nascimento e bloquear cliente (impede novo agendamento online)", async () => {
+  const repo = new InMemoryRepository();
+  const env = createTestEnv();
+
+  const cli = await repo.upsertClienteByTelefone("5514998881234", "Juliana Teste");
+
+  const patchRes = await handleApiRequest(
+    new Request(`https://espaco-romero.pages.dev/api/admin/clientes/${cli.id}`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Admin-Password": env.ADMIN_PASSWORD!,
+      },
+      body: JSON.stringify({
+        data_nascimento: "1995-05-20",
+        anotacoes: "Prefere formato amendoado.",
+        bloqueado: true,
+      }),
+    }),
+    { env, repo, nowMs: () => FIXED_NOW_MS }
+  );
+  assertEquals(patchRes.status, 200);
+  const patched = await patchRes.json();
+  assertEquals(patched.cliente.data_nascimento, "1995-05-20");
+  assertEquals(patched.cliente.anotacoes, "Prefere formato amendoado.");
+  assertEquals(patched.cliente.bloqueado, true);
+
+  // Cliente bloqueada não consegue agendar pela página pública
+  const pubRes = await handleApiRequest(
+    new Request("https://espaco-romero.pages.dev/api/public/agendamentos", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        servico_id: 7,
+        data: "2026-12-15",
+        horario: "14:00",
+        cliente_nome: "Juliana Teste",
+        cliente_telefone: "(14) 99888-1234",
+      }),
+    }),
+    { env, repo, nowMs: () => FIXED_NOW_MS }
+  );
+  assertEquals(pubRes.status, 403, "Cliente bloqueada não pode fazer novo agendamento online");
+});
+
 
 
