@@ -119,6 +119,149 @@ function formatNewBookingMessage(
   return `Prontinho, ${clienteNome}! ${servico.nome} marcado para ${slot.dia_semana_curto}, ${slot.data_curta_br} às ${slot.horario} (${formatCurrencyBRL(servico.preco_centavos)})${emoji} Te mando um lembrete um dia antes.`;
 }
 
+function pickRepresentativeFreeSlots(
+  slots: SlotDisponivel[],
+  maxCount = 3
+): SlotDisponivel[] {
+  if (slots.length <= maxCount) return slots;
+  if (maxCount === 2) return [slots[0], slots[slots.length - 1]];
+  const mid = Math.floor(slots.length / 2);
+  return [slots[0], slots[mid], slots[slots.length - 1]];
+}
+
+/**
+ * Retorna apenas as mensagens do fluxo de agendamento atual (após a última confirmação/cancelamento finalizado),
+ * evitando que um horário ou "sim" de um atendimento anterior vaze para um novo pedido.
+ */
+function getCurrentFlowHistory(historicoAnterior: MensagemHistorico[]): MensagemHistorico[] {
+  for (let i = historicoAnterior.length - 1; i >= 0; i--) {
+    const m = historicoAnterior[i];
+    if (
+      m.role === "assistant" &&
+      /(prontinho|j[aá] est[aá] agendado|marcado para|agendamento cancelado|remarcado)/i.test(
+        m.text
+      )
+    ) {
+      return historicoAnterior.slice(i + 1);
+    }
+  }
+  return historicoAnterior.slice(-8);
+}
+
+/**
+ * Verifica se a cliente realmente informou ou escolheu o horário `targetHorario` no fluxo atual.
+ * Impede o modelo de inventar um horário quando a cliente disse apenas o dia ("amanhã", "terça").
+ */
+export function userChoseSpecificTime(
+  targetHorario: string,
+  activeUserTexts: string[],
+  activeAssistantTexts: string[]
+): boolean {
+  if (!isValidTimeHM(targetHorario)) return false;
+  const [hStr, mStr] = targetHorario.split(":");
+  const h = Number(hStr);
+  const m = Number(mStr);
+
+  const exactColon = new RegExp(`(?<!\\d)0?${h}\\s*:\\s*${mStr}(?!\\d)`);
+  const explicitHourMin =
+    m === 0
+      ? new RegExp(
+          `(?<!\\d)0?${h}\\s*h(?:\\s*00)?(?!\\d)|\\b(?:[aà]s|as|para|pra|pro|pelas)\\s+0?${h}\\b|(?<!\\d)0?${h}\\s+horas?\\b`,
+          "i"
+        )
+      : new RegExp(
+          `(?<!\\d)0?${h}\\s*h\\s*${mStr}(?!\\d)${
+            m === 30 ? `|(?<!\\d)0?${h}\\s+e\\s+meia\\b` : ""
+          }`,
+          "i"
+        );
+
+  for (const txt of activeUserTexts) {
+    if (exactColon.test(txt) || explicitHourMin.test(txt)) {
+      return true;
+    }
+    if (h === 12 && m === 0 && /\bmeio[\s-]?dia\b/i.test(txt)) {
+      return true;
+    }
+  }
+
+  // Se a assistente já havia apresentado este horário nas mensagens do fluxo atual,
+  // aceita seleção curta da cliente (ex: "13", "o primeiro", "esse", "sim", "isso")
+  const friendly = formatFriendlyHour(targetHorario);
+  const assistantMentionedTarget = activeAssistantTexts.some(
+    (txt) =>
+      txt.includes(targetHorario) ||
+      new RegExp(`(?<!\\d)${friendly}(?!\\d)`, "i").test(txt)
+  );
+  if (!assistantMentionedTarget) return false;
+
+  const bareHour = new RegExp(`(^|\\s)0?${h}(\\s|[?!.,]|$)`);
+  const selectionWord =
+    /\b(sim|isso|esse|essa|primeiro|primeira|segundo|segunda|terceiro|terceira|[uú]ltimo|[uú]ltima|pode ser|pode confirmar|confirmo|confirma|fechado|combinado|ok)\b/i;
+
+  for (const txt of activeUserTexts) {
+    if ((m === 0 && bareHour.test(txt)) || selectionWord.test(txt)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Verifica se a assistente já mostrou o resumo (data + hora) pedindo confirmação
+ * e a cliente respondeu confirmando explicitamente ("sim", "isso", "pode confirmar")
+ * ou informando o nome logo após o pedido de nome para confirmar aquele resumo.
+ */
+export function hasExplicitBookingConfirmation(
+  slot: SlotDisponivel,
+  activeHistory: MensagemHistorico[],
+  userText: string
+): boolean {
+  const assistantTexts = activeHistory
+    .filter((m) => m.role === "assistant")
+    .map((m) => m.text);
+  if (assistantTexts.length === 0) return false;
+
+  const friendlyHour = formatFriendlyHour(slot.horario);
+  const hourRegex = new RegExp(
+    `(${slot.horario.replace(":", "\\:")}|(?<!\\d)${friendlyHour}(?!\\d))`,
+    "i"
+  );
+  const confirmPromptRegex =
+    /(confirm|posso marcar|posso agendar|tudo certo|seria nest|qual [eé] o seu nome|qual o seu nome|me diz seu nome|informe seu nome)/i;
+
+  const assistantPresentedSummary = assistantTexts.some((txt) => {
+    const hasDate =
+      txt.includes(slot.data_curta_br) ||
+      txt.includes(slot.data_br) ||
+      txt.toLowerCase().includes(slot.dia_semana_curto.toLowerCase()) ||
+      /\b(amanh[aã]|hoje)\b/i.test(txt);
+    const hasTime = hourRegex.test(txt);
+    const askedConfirm = confirmPromptRegex.test(txt);
+    return hasDate && hasTime && askedConfirm;
+  });
+
+  if (!assistantPresentedSummary) return false;
+
+  const affirmativeRegex =
+    /\b(sim|isso|isso mesmo|pode confirmar|confirmo|confirma|confirmado|pode marcar|pode agendar|fechado|combinado|beleza|ok|okay|perfeito|t[aá] bom|t[aá] [oó]timo|com certeza|claro|pode sim|por favor)\b/i;
+  if (affirmativeRegex.test(userText)) return true;
+
+  // Se a última mensagem da assistente pediu o nome para confirmar o resumo já apresentado,
+  // responder o nome ("Maria") conclui a confirmação sem recomeçar a conversa.
+  const lastAssistant = assistantTexts[assistantTexts.length - 1];
+  const askedNameToConfirm =
+    /(qual [eé] o seu nome|qual o seu nome|me diz seu nome|informe seu nome)/i.test(
+      lastAssistant
+    );
+  if (askedNameToConfirm && sanitizeRealClientName(userText) !== "") {
+    return true;
+  }
+
+  return false;
+}
+
 export function stripEmojis(text: string): string {
   return text
     .replace(/[\p{Extended_Pictographic}\uFE0F]/gu, "")
@@ -234,22 +377,27 @@ ${regraEmoji}
 
 REGRAS DURAS INVIOLÁVEIS:
 1. NUNCA invente preço, duração, serviço ou horário livre. Use apenas o catálogo acima e SEMPRE chame \`consultar_disponibilidade\` para checar horários na agenda antes de afirmar que um horário está livre.
-2. Só agende se o serviço inteiro couber no horário (as ferramentas já validam isso).
-3. SE A DATA FOR AMBÍGUA (exemplo: a cliente disse apenas "terça" ou "sexta" sem dizer o dia do mês como "dia 15"):
+2. NUNCA INVENTE HORÁRIO: se a cliente disser apenas o dia (ex: "amanhã", "terça", "sexta") sem informar a hora, NUNCA escolha um horário por conta própria e NUNCA grave agendamento. Consulte \`consultar_disponibilidade\` para aquele dia, confirme o dia, serviço, preço e duração e pergunte qual horário ela prefere oferecendo 2 ou 3 horários livres (ex: "Sexta, 11/12, para manicure na mão (R$ 35,00, 1h30). Tenho livre às 09:30, 13:00 e 16:30. Qual você prefere?").
+3. SEMPRE CONFIRMAR ANTES DE GRAVAR:
+   - Dizer "quero fazer X amanhã" ou informar um horário ainda é intenção, NÃO é confirmação.
+   - O fluxo obrigatório é: serviço + data + hora + preço -> você mostra o resumo e pergunta "Confirma?" -> SÓ chama \`criar_agendamento\` depois que a cliente responder confirmando ("sim", "isso", "pode confirmar").
+   - NUNCA responda "Prontinho, marcado!" sem antes ter essa confirmação explícita e \`criar_agendamento\` retornar \`sucesso: true\`.
+4. Só agende se o serviço inteiro couber no horário (as ferramentas já validam isso).
+5. SE A DATA FOR AMBÍGUA (exemplo: a cliente disse apenas "terça" ou "sexta" sem dizer o dia do mês como "dia 15"):
    - Primeiro consulte a disponibilidade na próxima ocorrência desse dia da semana (\`consultar_disponibilidade\`).
-   - Se estiver livre, NÃO crie o agendamento ainda: confirme com a cliente qual data exata ela deseja (ex: "Tenho horário livre! Só pra confirmar: seria nesta próxima terça, dia 15/12, às 14h, para Alongamento (R$ 170,00)?").
-   - Se já estiver ocupado nessa próxima data, avise que está ocupado e já ofereça os 2 horários livres mais próximos retornados pela ferramenta (ex: "Na próxima terça (15/12) às 14h já está ocupada, tenho às 16h ou quarta (16/12) às 14h. Qual você prefere?").
-4. NOME OBRIGATÓRIO DA CLIENTE ANTES DE AGENDAR:
+   - Se estiver livre, NÃO crie o agendamento ainda: confirme com a cliente a data exata (e peça o horário se ela não tiver dito a hora).
+   - Se o horário pedido já estiver ocupado nessa próxima data, avise que está ocupado e já ofereça os 2 horários livres mais próximos retornados pela ferramenta.
+6. NOME OBRIGATÓRIO DA CLIENTE ANTES DE AGENDAR:
    - Antes de confirmar qualquer agendamento, você PRECISA saber o nome da cliente.
-   - Se o nome ainda NÃO estiver cadastrado acima (e ela ainda não tiver dito o nome na conversa), verifique a disponibilidade normalmente, mas NÃO grave o agendamento ainda: pergunte o nome dela, por exemplo: "Pra eu confirmar seu horário, qual é o seu nome?"
+   - Se o nome ainda NÃO estiver cadastrado acima (e ela ainda não tiver dito o nome na conversa), verifique a disponibilidade normalmente, mas NÃO grave o agendamento ainda: mostre o resumo (serviço, data, hora e preço) e pergunte o nome dela, por exemplo: "Pra eu confirmar seu horário, qual é o seu nome?"
    - Quando a cliente responder apenas o nome (ex: "Maria"), use esse nome em \`criar_agendamento\` e conclua a confirmação do horário que já estava sendo combinado, sem recomeçar a conversa.
    - Se o nome já estiver cadastrado acima, NUNCA pergunte o nome de novo. Use o nome salvo.
-5. CONFIRMAÇÃO DUPLICADA (IDEMPOTÊNCIA):
+7. CONFIRMAÇÃO DUPLICADA (IDEMPOTÊNCIA):
    - Se \`consultar_disponibilidade\` ou \`criar_agendamento\` indicar \`ja_estava_agendado: true\` ou \`ja_agendado_para_esta_cliente: true\`, significa que o horário já pertence a ESTA MESMA cliente. NUNCA diga que está ocupado e NUNCA ofereça outros horários; responda: "Já está agendado! Seu [serviço] está marcado para [dia], [DD/MM] às [HH:MM], no nome de [nome da cliente]."
-6. Se o horário pedido estiver ocupado por OUTRA pessoa, ofereça SEMPRE os 2 horários livres mais próximos retornados pela ferramenta.
-7. Ao confirmar um agendamento criado com \`criar_agendamento\`, informe sempre: nome da cliente, serviço, data/dia, horário e preço, e avise que enviará um lembrete um dia antes.
-8. Para remarcar ou cancelar, consulte primeiro \`consultar_meus_agendamentos\` e depois use \`remarcar_agendamento\` ou \`cancelar_agendamento\`.
-9. Se você não souber responder algo (ex: dúvidas técnicas fora do catálogo, valores especiais, reclamações, envio de áudio/imagem que não dá para ver) OU se a cliente pedir para falar com a dona/atendente humana, chame \`transferir_para_humana\` e responda: "Vou chamar a dona pra te ajudar nisso, tá?"`;
+8. Se o horário pedido estiver ocupado por OUTRA pessoa, ofereça SEMPRE os 2 horários livres mais próximos retornados pela ferramenta.
+9. Ao confirmar um agendamento criado com \`criar_agendamento\`, informe sempre: nome da cliente, serviço, data/dia, horário e preço, e avise que enviará um lembrete um dia antes.
+10. Para remarcar ou cancelar, consulte primeiro \`consultar_meus_agendamentos\` e depois use \`remarcar_agendamento\` ou \`cancelar_agendamento\`.
+11. Se você não souber responder algo (ex: dúvidas técnicas fora do catálogo, valores especiais, reclamações, envio de áudio/imagem que não dá para ver) OU se a cliente pedir para falar com a dona/atendente humana, chame \`transferir_para_humana\` e responda: "Vou chamar a dona pra te ajudar nisso, tá?"`;
 }
 
 const GEMINI_TOOLS_DECLARATION = [
@@ -556,13 +704,16 @@ async function executeAssistantTool(
         nome: servico.nome,
         preco: formatCurrencyBRL(servico.preco_centavos),
         duracao_minutos: servico.duracao_minutos,
+        duracao_formatada: formatDuration(servico.duracao_minutos),
       },
       data,
       data_br: dataParts.dateBR,
       data_curta_br: dataParts.shortDateBR,
       dia_semana: dataParts.weekdayName,
+      dia_semana_curto: dataParts.weekdayShort,
       salao_abre_neste_dia: config.dias_funcionamento.includes(dataParts.weekday),
       data_ambigua_exige_confirmar_qual_semana: dataAmbiguaNaoConfirmada,
+      horarios_sugeridos: pickRepresentativeFreeSlots(slotsDia, 3).map((s) => s.horario),
       horarios_livres_no_dia: slotsDia.map((s) => s.horario),
     };
   }
@@ -668,6 +819,68 @@ async function executeAssistantTool(
       };
     }
 
+    // 2. REGRA DURA: NUNCA inventar horário se a cliente não escolheu/informou a hora no fluxo atual
+    const activeHistory = getCurrentFlowHistory(historicoAnterior);
+    const activeUserTexts = [
+      ...activeHistory.filter((m) => m.role === "user").map((m) => m.text),
+      userText,
+    ];
+    const activeAssistantTexts = activeHistory
+      .filter((m) => m.role === "assistant")
+      .map((m) => m.text);
+
+    if (
+      !isValidTimeHM(horario) ||
+      !userChoseSpecificTime(horario, activeUserTexts, activeAssistantTexts)
+    ) {
+      const slotsDia = isValidDateYMD(data)
+        ? computeAvailableSlotsForDate({
+            dateStr: data,
+            duracaoMinutos: servico.duracao_minutos,
+            config,
+            agendamentos,
+            bloqueios,
+            nowMs,
+          })
+        : [];
+      const sugeridos = pickRepresentativeFreeSlots(slotsDia, 3).map(
+        (s) => s.horario
+      );
+      const dataParts = isValidDateYMD(data)
+        ? toSaoPauloParts(saoPauloLocalToMs(data, "12:00"))
+        : null;
+      const listaTexto =
+        sugeridos.length > 0
+          ? `Tenho livre às ${
+              sugeridos.length === 1
+                ? sugeridos[0]
+                : `${sugeridos.slice(0, -1).join(", ")} e ${
+                    sugeridos[sugeridos.length - 1]
+                  }`
+            }. Qual você prefere?`
+          : "Não há horários livres nesse dia. Quer ver outro dia?";
+
+      return {
+        sucesso: false,
+        requer_horario_cliente: true,
+        servico: servico.nome,
+        preco: formatCurrencyBRL(servico.preco_centavos),
+        duracao: formatDuration(servico.duracao_minutos),
+        data,
+        data_br: dataParts?.dateBR ?? data,
+        data_curta_br: dataParts?.shortDateBR ?? data,
+        dia_semana: dataParts?.weekdayName ?? "",
+        dia_semana_curto: dataParts?.weekdayShort ?? "",
+        horarios_sugeridos: sugeridos,
+        horarios_livres_no_dia: slotsDia.map((s) => s.horario),
+        resposta_sugerida: dataParts
+          ? `${dataParts.weekdayShort.charAt(0).toUpperCase()}${dataParts.weekdayShort.slice(1)}, ${dataParts.shortDateBR}, para ${servico.nome} (${formatCurrencyBRL(servico.preco_centavos)}, ${formatDuration(servico.duracao_minutos)}). ${listaTexto}`
+          : listaTexto,
+        instrucao:
+          "REGRA DURA: A cliente NÃO informou o horário. NUNCA escolha um horário por conta própria e NUNCA diga 'Prontinho, marcado!'. Confirme o dia, serviço, preço e duração e pergunte qual horário ela prefere oferecendo os horários livres sugeridos acima.",
+      };
+    }
+
     const check = isExactSlotAvailable({
       dateStr: data,
       timeStr: horario,
@@ -678,7 +891,7 @@ async function executeAssistantTool(
       nowMs,
     });
 
-    // 2. Trava dura: se a data veio de um dia da semana ambíguo ("terça") ainda não confirmado, bloqueia criação prematura
+    // 3. Trava dura: se a data veio de um dia da semana ambíguo ("terça") ainda não confirmado, bloqueia criação prematura
     if (hasUnconfirmedAmbiguousWeekday(userText, historicoAnterior, data)) {
       const p = toSaoPauloParts(saoPauloLocalToMs(data, "12:00"));
       const proximos2 = check.available
@@ -707,7 +920,7 @@ async function executeAssistantTool(
       };
     }
 
-    // 3. Se estiver ocupado por OUTRO telefone / bloqueio / fora de horário, oferece os 2 mais próximos
+    // 4. Se estiver ocupado por OUTRO telefone / bloqueio / fora de horário, oferece os 2 mais próximos
     if (!check.available || !check.slot) {
       const proximos2 = findNearestAvailableSlots({
         requestedDate: data,
@@ -727,7 +940,7 @@ async function executeAssistantTool(
       };
     }
 
-    // 4. REGRA OBRIGATÓRIA: exigir nome real da cliente antes de gravar qualquer agendamento
+    // 5. REGRA OBRIGATÓRIA: exigir nome real da cliente antes de gravar qualquer agendamento
     const convAtual = await repo.getOrCreateConversa(telefone);
     const nomeSalvo =
       sanitizeRealClientName(convAtual.cliente_nome) ||
@@ -756,10 +969,36 @@ async function executeAssistantTool(
         data_br: check.slot.data_br,
         data_curta_br: check.slot.data_curta_br,
         dia_semana: check.slot.dia_semana,
+        dia_semana_curto: check.slot.dia_semana_curto,
         horario: check.slot.horario,
-        pergunta_sugerida: "Pra eu confirmar seu horário, qual é o seu nome?",
+        pergunta_sugerida: `Tenho livre ${check.slot.dia_semana_curto}, ${check.slot.data_curta_br} às ${check.slot.horario} para ${servico.nome} (${formatCurrencyBRL(servico.preco_centavos)}). Pra eu confirmar seu horário, qual é o seu nome?`,
         instrucao:
-          "O horário está livre, mas o nome da cliente ainda não é conhecido. NÃO grave nem confirme o agendamento ainda: pergunte o nome dela (ex: 'Pra eu confirmar seu horário, qual é o seu nome?').",
+          "O horário está livre, mas o nome da cliente ainda não é conhecido. NÃO grave nem confirme o agendamento ainda: mostre o resumo (serviço, data, hora e preço) e pergunte o nome dela (ex: 'Pra eu confirmar seu horário, qual é o seu nome?').",
+      };
+    }
+
+    // 6. REGRA DURA: exigir confirmação explícita da cliente após ver o resumo (serviço + data + hora + preço)
+    if (!hasExplicitBookingConfirmation(check.slot, activeHistory, userText)) {
+      return {
+        sucesso: false,
+        requer_confirmacao_resumo: true,
+        horario_disponivel: true,
+        resumo: {
+          cliente_nome: nomeFinal,
+          servico: servico.nome,
+          preco: formatCurrencyBRL(servico.preco_centavos),
+          duracao: formatDuration(servico.duracao_minutos),
+          data: check.slot.data,
+          data_br: check.slot.data_br,
+          data_curta_br: check.slot.data_curta_br,
+          dia_semana: check.slot.dia_semana,
+          dia_semana_curto: check.slot.dia_semana_curto,
+          horario: check.slot.horario,
+          horario_fim: check.slot.horario_fim,
+        },
+        pergunta_sugerida: `Resumo: ${servico.nome} para ${check.slot.dia_semana_curto}, ${check.slot.data_curta_br} às ${check.slot.horario} (${formatCurrencyBRL(servico.preco_centavos)}), no nome de ${nomeFinal}. Posso confirmar?`,
+        instrucao:
+          "REGRA DURA: A cliente ainda não confirmou explicitamente após ver o resumo. NÃO grave nem diga 'Prontinho, marcado!'. Mostre o resumo (serviço, data, hora, preço e nome) e pergunte se ela confirma.",
       };
     }
 
