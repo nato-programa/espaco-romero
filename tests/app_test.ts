@@ -33,7 +33,7 @@ function createTestEnv(): Env {
     DATABASE_URL: "postgresql://mock",
     ADMIN_PASSWORD: "admin-secret-romero",
     GEMINI_API_KEY: "test-gemini-key",
-    GEMINI_MODEL: "gemini-4-hydrogen",
+    GEMINI_MODEL: "gemini-3.5-flash-lite",
     WHATSAPP_VERIFY_TOKEN: "romero-verify-token-123",
     WHATSAPP_ACCESS_TOKEN: "meta-access-token-xyz",
     WHATSAPP_PHONE_NUMBER_ID: "9988776655",
@@ -716,16 +716,19 @@ Deno.test("Arquivos estáticos (HTML/CSS/JS) e schema SQL existem e contêm tabe
   assert(adminHtml.includes("Painel da Administradora"));
 });
 
-Deno.test("Fallback de modelos: aciona apenas em 503/429 (nunca em 400, 401 ou 404) e registra qual modelo respondeu", async () => {
+Deno.test("Fallback de modelos: aciona apenas em 503/429 (nunca em 400, 401 ou 404) na ordem 3.5-flash-lite -> 3.8-flash -> 4-hydrogen e registra modelo", async () => {
   const repo = new InMemoryRepository();
+  // Sem passar GEMINI_MODEL nem GEMINI_FALLBACK_MODELS para validar os padrões reais do código
   const env: Env = {
     ...createTestEnv(),
-    GEMINI_MODEL: "gemini-4-hydrogen",
-    GEMINI_FALLBACK_MODELS: "gemini-3.8-flash,gemini-3.5-flash-lite",
+    GEMINI_MODEL: undefined,
+    GEMINI_FALLBACK_MODELS: undefined,
   };
 
-  // 1. Em 503 no modelo primário: faz 1 retry no primário, cai para gemini-3.8-flash e registra modelo + fallback=true
+  // 1. Em 503 no modelo primário (gemini-3.5-flash-lite): faz 1 retry, cai para gemini-3.8-flash e registra modelo + fallback=true
   const chamadas503: string[] = [];
+  const configsPorModelo = new Map<string, Record<string, unknown>>();
+
   const res503 = await processIncomingWhatsAppTurn({
     env,
     repo,
@@ -734,13 +737,16 @@ Deno.test("Fallback de modelos: aciona apenas em 503/429 (nunca em 400, 401 ou 4
     userText: "oi, tudo bem?",
     nowMs: FIXED_NOW_MS,
     sleepMs: async () => {},
-    fetchImpl: async (input) => {
+    fetchImpl: async (input, init) => {
       const url = String(input);
       const match = url.match(/models\/([^:]+):generateContent/);
       const model = match ? match[1] : "unknown";
       chamadas503.push(model);
 
-      if (model === "gemini-4-hydrogen") {
+      const reqBody = JSON.parse(String(init?.body ?? "{}"));
+      configsPorModelo.set(model, reqBody.generationConfig);
+
+      if (model === "gemini-3.5-flash-lite") {
         return new Response(
           JSON.stringify({ error: { code: 503, message: "Model overloaded" } }),
           { status: 503 }
@@ -764,12 +770,18 @@ Deno.test("Fallback de modelos: aciona apenas em 503/429 (nunca em 400, 401 ou 4
   });
 
   assertEquals(chamadas503, [
-    "gemini-4-hydrogen",
-    "gemini-4-hydrogen", // 1 retry rápido em 503
+    "gemini-3.5-flash-lite",
+    "gemini-3.5-flash-lite", // 1 retry rápido em 503
     "gemini-3.8-flash",
   ]);
   assertEquals(res503.modelUsed, "gemini-3.8-flash");
   assertEquals(res503.usedFallback, true);
+
+  // Garante que Flash-Lite não envia thinkingConfig da linha Gemini 4 e mantém maxOutputTokens=2048
+  const cfgLite = configsPorModelo.get("gemini-3.5-flash-lite")!;
+  assertEquals(cfgLite.thinkingConfig, undefined);
+  assertEquals(cfgLite.maxOutputTokens, 2048);
+  assertEquals(cfgLite.temperature, 0.2);
 
   // Verifica se ficou gravado no histórico da conversa no banco
   const convPaula = await repo.getOrCreateConversa("5511977770001");
@@ -777,7 +789,7 @@ Deno.test("Fallback de modelos: aciona apenas em 503/429 (nunca em 400, 401 ou 4
   assertEquals(ultimaIa.modelo, "gemini-3.8-flash");
   assertEquals(ultimaIa.fallback, true);
 
-  // 2. Em 429 (rate limit): cai direto sem retry inútil; se 3.8-flash também der 429, cai pro 3.5-flash-lite
+  // 2. Em 429 (rate limit): cai direto sem retry; se 3.8-flash também der 429, cai pro gemini-4-hydrogen
   const chamadas429: string[] = [];
   const res429 = await processIncomingWhatsAppTurn({
     env,
@@ -787,12 +799,15 @@ Deno.test("Fallback de modelos: aciona apenas em 503/429 (nunca em 400, 401 ou 4
     userText: "oi!",
     nowMs: FIXED_NOW_MS,
     sleepMs: async () => {},
-    fetchImpl: async (input) => {
+    fetchImpl: async (input, init) => {
       const match = String(input).match(/models\/([^:]+):generateContent/);
       const model = match ? match[1] : "unknown";
       chamadas429.push(model);
 
-      if (model === "gemini-4-hydrogen" || model === "gemini-3.8-flash") {
+      const reqBody = JSON.parse(String(init?.body ?? "{}"));
+      configsPorModelo.set(model, reqBody.generationConfig);
+
+      if (model === "gemini-3.5-flash-lite" || model === "gemini-3.8-flash") {
         return new Response(
           JSON.stringify({ error: { code: 429, message: "Quota exceeded" } }),
           { status: 429 }
@@ -816,12 +831,21 @@ Deno.test("Fallback de modelos: aciona apenas em 503/429 (nunca em 400, 401 ou 4
   });
 
   assertEquals(chamadas429, [
-    "gemini-4-hydrogen",
-    "gemini-3.8-flash",
     "gemini-3.5-flash-lite",
+    "gemini-3.8-flash",
+    "gemini-4-hydrogen",
   ]);
-  assertEquals(res429.modelUsed, "gemini-3.5-flash-lite");
+  assertEquals(res429.modelUsed, "gemini-4-hydrogen");
   assertEquals(res429.usedFallback, true);
+
+  // Garante que apenas o Hydrogen recebe thinkingConfig.thinkingLevel = "low" e sem temperature
+  const cfgHydrogen = configsPorModelo.get("gemini-4-hydrogen")!;
+  assertEquals(
+    (cfgHydrogen.thinkingConfig as { thinkingLevel?: string })?.thinkingLevel,
+    "low"
+  );
+  assertEquals(cfgHydrogen.temperature, undefined);
+  assertEquals(cfgHydrogen.maxOutputTokens, 2048);
 
   // Verifica estatísticas consolidadas retornadas ao painel admin
   const statsRes = await handleApiRequest(
@@ -834,7 +858,7 @@ Deno.test("Fallback de modelos: aciona apenas em 503/429 (nunca em 400, 401 ou 4
   assertEquals(statsJson.estatisticas_modelos.total_respostas, 2);
   assertEquals(statsJson.estatisticas_modelos.total_fallback, 2);
   assertEquals(statsJson.estatisticas_modelos.por_modelo["gemini-3.8-flash"], 1);
-  assertEquals(statsJson.estatisticas_modelos.por_modelo["gemini-3.5-flash-lite"], 1);
+  assertEquals(statsJson.estatisticas_modelos.por_modelo["gemini-4-hydrogen"], 1);
 
   // 3. Em 400, 401 e 404: NÃO pode fazer retry nem trocar para modelo de fallback!
   for (const fatalStatus of [400, 401, 404]) {
@@ -867,7 +891,7 @@ Deno.test("Fallback de modelos: aciona apenas em 503/429 (nunca em 400, 401 ou 4
     assert(erroCapturado, `Status ${fatalStatus} deveria lançar erro imediatamente`);
     assertEquals(
       chamadasFatais,
-      ["gemini-4-hydrogen"],
+      ["gemini-3.5-flash-lite"],
       `Status ${fatalStatus} não deve tentar retry nem fallback`
     );
   }

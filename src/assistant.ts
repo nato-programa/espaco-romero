@@ -1008,11 +1008,11 @@ export interface ProcessMessageResult {
   postCommitError?: string;
 }
 
-const DEFAULT_FALLBACK_MODELS = ["gemini-3.8-flash", "gemini-3.5-flash-lite"];
+const DEFAULT_FALLBACK_MODELS = ["gemini-3.8-flash", "gemini-4-hydrogen"];
 const FALLBACK_HTTP_STATUSES = new Set([429, 503]);
 
 function buildModelChain(env: Env): string[] {
-  const primary = (env.GEMINI_MODEL || "gemini-4-hydrogen").trim();
+  const primary = (env.GEMINI_MODEL || "gemini-3.5-flash-lite").trim();
   const fallbacks = (
     env.GEMINI_FALLBACK_MODELS ?? DEFAULT_FALLBACK_MODELS.join(",")
   )
@@ -1024,18 +1024,17 @@ function buildModelChain(env: Env): string[] {
 
 function buildGenerationConfigForModel(modelName: string): Record<string, unknown> {
   const isGemini4 = modelName.startsWith("gemini-4-");
-  const supportsThinkingLevel = isGemini4 || modelName.startsWith("gemini-3");
 
   const generationConfig: Record<string, unknown> = {
     maxOutputTokens: 2048,
   };
-  if (!isGemini4) {
-    generationConfig.temperature = 0.2;
-  }
-  if (supportsThinkingLevel) {
+  if (isGemini4) {
+    // Apenas modelos da linha Gemini 4 (ex: Hydrogen) usam thinkingLevel e ignoram temperature
     generationConfig.thinkingConfig = {
       thinkingLevel: "low",
     };
+  } else {
+    generationConfig.temperature = 0.2;
   }
   return generationConfig;
 }
