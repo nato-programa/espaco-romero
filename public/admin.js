@@ -79,8 +79,12 @@ function todaySaoPauloYMD() {
 }
 
 function formatBRL(centavos) {
-  const reais = (Number(centavos || 0) / 100).toFixed(2).replace(".", ",");
-  return `R$ ${reais}`;
+  const num = Number(centavos || 0) / 100;
+  const formatted = Math.abs(num)
+    .toFixed(2)
+    .replace(".", ",")
+    .replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+  return num < 0 ? `-R$ ${formatted}` : `R$ ${formatted}`;
 }
 
 async function apiFetch(path, options = {}) {
@@ -1267,13 +1271,154 @@ document.getElementById("btn-ag-add-proc").addEventListener("click", () => {
   renderAdminExtraProcs();
 });
 
+function weekdayFromYMD(ymd) {
+  if (!ymd || !/^\d{4}-\d{2}-\d{2}$/.test(ymd)) return 5;
+  const [y, m, d] = ymd.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d, 12, 0, 0)).getUTCDay();
+}
+
+function invalidateUnifiedRecurringPreview() {
+  state.recPreviaOk = false;
+  const box = document.getElementById("ag-rec-previa-box");
+  if (box) box.classList.add("hidden");
+}
+
+function syncUnifiedRecurrenceUI() {
+  const isEditing = Boolean(document.getElementById("ag-id").value);
+  const toggleWrap = document.getElementById("ag-recorrente-toggle-wrap");
+  const toggleChk = document.getElementById("ag-recorrente-ativo");
+  const recFields = document.getElementById("ag-recorrente-fields");
+  const extraProcsBox = document.getElementById("ag-extra-procs-container");
+  const dataLabel = document.getElementById("ag-data-label");
+  const saveBtn = document.getElementById("btn-ag-salvar");
+
+  if (isEditing) {
+    toggleWrap.classList.add("hidden");
+    recFields.classList.add("hidden");
+    extraProcsBox.classList.add("hidden");
+    dataLabel.textContent = "Data";
+    saveBtn.textContent = "Salvar";
+    return;
+  }
+
+  toggleWrap.classList.remove("hidden");
+  const isRec = Boolean(toggleChk.checked);
+  if (isRec) {
+    recFields.classList.remove("hidden");
+    extraProcsBox.classList.add("hidden");
+    dataLabel.textContent = "Data de início";
+    saveBtn.textContent = "Confirmar e criar série";
+  } else {
+    recFields.classList.add("hidden");
+    extraProcsBox.classList.remove("hidden");
+    dataLabel.textContent = "Data";
+    saveBtn.textContent = "Salvar";
+  }
+}
+
+function buildUnifiedRecurringPayload() {
+  const numVal = document.getElementById("ag-rec-num-ocorrencias").value;
+  const fimVal = document.getElementById("ag-rec-data-fim").value;
+  return {
+    cliente_nome: document.getElementById("ag-cliente-nome").value.trim(),
+    cliente_telefone: document.getElementById("ag-cliente-telefone").value.trim(),
+    servico_id: Number(document.getElementById("ag-servico").value),
+    dia_semana: Number(document.getElementById("ag-rec-dia-semana").value),
+    horario: document.getElementById("ag-horario").value,
+    frequencia: document.getElementById("ag-rec-frequencia").value,
+    data_inicio: document.getElementById("ag-data").value,
+    num_ocorrencias: fimVal ? undefined : Number(numVal || 4),
+    data_fim: fimVal || undefined,
+    override_bloqueio: document.getElementById("ag-rec-override").checked,
+  };
+}
+
+async function fetchUnifiedRecurringPreview() {
+  const payload = buildUnifiedRecurringPayload();
+  const res = await apiFetch("/api/admin/recorrente/previa", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+  const box = document.getElementById("ag-rec-previa-box");
+  const summary = document.getElementById("ag-rec-previa-summary");
+  const list = document.getElementById("ag-rec-previa-list");
+  list.innerHTML = "";
+
+  summary.textContent = `Prévia (${res.servico.nome}): ${res.total_livres} data(s) livre(s) para criar, ${res.total_puladas} pulada(s).`;
+
+  for (const oc of res.ocorrencias || []) {
+    const row = document.createElement("div");
+    row.className = `preview-item ${oc.status}`;
+
+    const left = document.createElement("span");
+    left.textContent = `${oc.dia_semana}, ${oc.data_br} • ${oc.horario}–${oc.horario_fim}`;
+
+    const right = document.createElement("span");
+    right.style.fontWeight = "600";
+    right.textContent =
+      oc.status === "livre"
+        ? oc.usa_override
+          ? "Será criada (exceção de bloqueio)"
+          : "Livre — será criada"
+        : `Pulada: ${oc.motivo_pulada || "ocupada"}`;
+
+    row.appendChild(left);
+    row.appendChild(right);
+    list.appendChild(row);
+  }
+
+  box.classList.remove("hidden");
+  state.recPreviaOk = res.total_livres > 0;
+  return res;
+}
+
+document.getElementById("ag-recorrente-ativo").addEventListener("change", () => {
+  const dataVal = document.getElementById("ag-data").value;
+  if (document.getElementById("ag-recorrente-ativo").checked && dataVal) {
+    document.getElementById("ag-rec-dia-semana").value = String(weekdayFromYMD(dataVal));
+  }
+  invalidateUnifiedRecurringPreview();
+  syncUnifiedRecurrenceUI();
+});
+
+document.getElementById("ag-data").addEventListener("change", (e) => {
+  if (e.target.value) {
+    document.getElementById("ag-rec-dia-semana").value = String(weekdayFromYMD(e.target.value));
+  }
+  invalidateUnifiedRecurringPreview();
+});
+
+[
+  "ag-cliente-nome",
+  "ag-cliente-telefone",
+  "ag-servico",
+  "ag-horario",
+  "ag-rec-frequencia",
+  "ag-rec-dia-semana",
+  "ag-rec-num-ocorrencias",
+  "ag-rec-data-fim",
+  "ag-rec-override",
+].forEach((id) => {
+  document.getElementById(id).addEventListener("change", invalidateUnifiedRecurringPreview);
+});
+
+document.getElementById("btn-ag-rec-previa").addEventListener("click", async () => {
+  try {
+    await fetchUnifiedRecurringPreview();
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+});
+
 function openAppointmentModal(ag = null, prefill = null) {
   populateServiceSelect();
   const editFields = document.getElementById("ag-edit-only-fields");
-  const extraProcsBox = document.getElementById("ag-extra-procs-container");
   const serieActions = document.getElementById("ag-serie-actions");
+  const toggleChk = document.getElementById("ag-recorrente-ativo");
   state.agExtraProcIds = [];
   state.editingSerieId = null;
+  invalidateUnifiedRecurringPreview();
 
   if (ag) {
     document.getElementById("modal-ag-title").textContent = "Editar Agendamento";
@@ -1285,8 +1430,8 @@ function openAppointmentModal(ag = null, prefill = null) {
     document.getElementById("ag-horario").value = ag.horario;
     document.getElementById("ag-status").value = ag.status;
     document.getElementById("ag-ia-ativa").value = String(ag.ia_ativa);
+    toggleChk.checked = false;
     editFields.classList.remove("hidden");
-    extraProcsBox.classList.add("hidden");
     if (ag.serie_id) {
       state.editingSerieId = ag.serie_id;
       serieActions.classList.remove("hidden");
@@ -1298,14 +1443,21 @@ function openAppointmentModal(ag = null, prefill = null) {
     document.getElementById("ag-id").value = "";
     document.getElementById("ag-cliente-nome").value = prefill?.cliente_nome || "";
     document.getElementById("ag-cliente-telefone").value = prefill?.cliente_telefone || "";
-    document.getElementById("ag-data").value = state.dataRef;
+    const dataInicial = state.dataRef || todaySaoPauloYMD();
+    document.getElementById("ag-data").value = dataInicial;
     document.getElementById("ag-horario").value = "14:00";
+    document.getElementById("ag-rec-frequencia").value = "semanal";
+    document.getElementById("ag-rec-dia-semana").value = String(weekdayFromYMD(dataInicial));
+    document.getElementById("ag-rec-num-ocorrencias").value = "4";
+    document.getElementById("ag-rec-data-fim").value = "";
+    document.getElementById("ag-rec-override").checked = false;
+    toggleChk.checked = Boolean(prefill?.recorrente);
     editFields.classList.add("hidden");
     serieActions.classList.add("hidden");
-    extraProcsBox.classList.remove("hidden");
     renderAdminExtraProcs();
   }
 
+  syncUnifiedRecurrenceUI();
   elModalAg.classList.remove("hidden");
 }
 
@@ -1329,6 +1481,41 @@ document.getElementById("btn-close-ag-modal").addEventListener("click", () => {
 
 async function submitAppointmentModal(overrideBloqueio = false) {
   const id = document.getElementById("ag-id").value;
+  const isRecorrente = !id && document.getElementById("ag-recorrente-ativo").checked;
+
+  if (isRecorrente) {
+    try {
+      if (!state.recPreviaOk) {
+        const prev = await fetchUnifiedRecurringPreview();
+        if (prev.total_livres > 0) {
+          showToast(
+            "Confira a prévia das datas abaixo e clique novamente em 'Confirmar e criar série'.",
+            "warning"
+          );
+        } else {
+          showToast("Nenhuma data livre encontrada nesta prévia.", "error");
+        }
+        return;
+      }
+
+      const recPayload = buildUnifiedRecurringPayload();
+      const res = await apiFetch("/api/admin/recorrente", {
+        method: "POST",
+        body: JSON.stringify(recPayload),
+      });
+      showToast(
+        `Série criada! ${res.total_criados} agendamento(s) gravado(s)${
+          res.total_puladas > 0 ? ` e ${res.total_puladas} data(s) pulada(s).` : "."
+        }`
+      );
+      elModalAg.classList.add("hidden");
+      await refreshActiveViews();
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+    return;
+  }
+
   const servicoPrincipal = Number(document.getElementById("ag-servico").value);
   const payload = {
     cliente_nome: document.getElementById("ag-cliente-nome").value.trim(),
@@ -2252,165 +2439,11 @@ document.getElementById("btn-cli-novo-ag").addEventListener("click", () => {
 document.getElementById("btn-cli-recorrente").addEventListener("click", () => {
   if (!state.fichaClienteAtual) return;
   elModalCli.classList.add("hidden");
-  openRecurringModal(state.fichaClienteAtual.id);
-});
-
-// ============================================================================
-// MODAL: AGENDAMENTO RECORRENTE
-// ============================================================================
-
-const elModalRec = document.getElementById("modal-recorrente");
-
-function invalidateRecurringPreview() {
-  state.recPreviaOk = false;
-  document.getElementById("btn-rec-confirmar").disabled = true;
-  document.getElementById("rec-previa-box").classList.add("hidden");
-}
-
-async function openRecurringModal(preselectedClientId = null) {
-  try {
-    const cliRes = await apiFetch("/api/admin/clientes");
-    state.clientes = cliRes.clientes || [];
-
-    const selCli = document.getElementById("rec-cliente");
-    selCli.innerHTML = "";
-    if (state.clientes.length === 0) {
-      const opt = document.createElement("option");
-      opt.value = "";
-      opt.textContent = "Nenhum cliente cadastrado ainda";
-      selCli.appendChild(opt);
-    } else {
-      for (const c of state.clientes) {
-        const opt = document.createElement("option");
-        opt.value = String(c.id);
-        opt.textContent = `${c.nome} (${c.telefone})`;
-        if (preselectedClientId && c.id === preselectedClientId) opt.selected = true;
-        selCli.appendChild(opt);
-      }
-    }
-
-    const selSrv = document.getElementById("rec-servico");
-    selSrv.innerHTML = "";
-    for (const s of state.servicos) {
-      if (!s.ativo) continue;
-      const opt = document.createElement("option");
-      opt.value = String(s.id);
-      opt.textContent = `${s.nome} (${formatBRL(s.preco_centavos)} - ${s.duracao_minutos} min)`;
-      selSrv.appendChild(opt);
-    }
-
-    document.getElementById("rec-data-inicio").value = state.dataRef || todaySaoPauloYMD();
-    document.getElementById("rec-override").checked = false;
-    invalidateRecurringPreview();
-    elModalRec.classList.remove("hidden");
-  } catch (err) {
-    showToast(err.message, "error");
-  }
-}
-
-document.getElementById("btn-new-recurring").addEventListener("click", () => openRecurringModal(null));
-document.getElementById("btn-todos-new-recurring").addEventListener("click", () => openRecurringModal(null));
-document.getElementById("btn-clientes-recorrente").addEventListener("click", () => openRecurringModal(null));
-document.getElementById("btn-close-rec-modal").addEventListener("click", () => {
-  elModalRec.classList.add("hidden");
-});
-
-[
-  "rec-cliente",
-  "rec-servico",
-  "rec-dia-semana",
-  "rec-horario",
-  "rec-frequencia",
-  "rec-data-inicio",
-  "rec-num-ocorrencias",
-  "rec-data-fim",
-  "rec-override",
-].forEach((id) => {
-  document.getElementById(id).addEventListener("change", invalidateRecurringPreview);
-});
-
-function buildRecurringPayload() {
-  const numVal = document.getElementById("rec-num-ocorrencias").value;
-  const fimVal = document.getElementById("rec-data-fim").value;
-  return {
-    cliente_id: Number(document.getElementById("rec-cliente").value),
-    servico_id: Number(document.getElementById("rec-servico").value),
-    dia_semana: Number(document.getElementById("rec-dia-semana").value),
-    horario: document.getElementById("rec-horario").value,
-    frequencia: document.getElementById("rec-frequencia").value,
-    data_inicio: document.getElementById("rec-data-inicio").value,
-    num_ocorrencias: fimVal ? undefined : Number(numVal || 4),
-    data_fim: fimVal || undefined,
-    override_bloqueio: document.getElementById("rec-override").checked,
-  };
-}
-
-document.getElementById("btn-rec-previa").addEventListener("click", async () => {
-  try {
-    const payload = buildRecurringPayload();
-    const res = await apiFetch("/api/admin/recorrente/previa", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    });
-
-    const box = document.getElementById("rec-previa-box");
-    const summary = document.getElementById("rec-previa-summary");
-    const list = document.getElementById("rec-previa-list");
-    list.innerHTML = "";
-
-    summary.textContent = `Prévia (${res.servico.nome}): ${res.total_livres} data(s) livre(s) para criar, ${res.total_puladas} pulada(s).`;
-
-    for (const oc of res.ocorrencias || []) {
-      const row = document.createElement("div");
-      row.className = `preview-item ${oc.status}`;
-
-      const left = document.createElement("span");
-      left.textContent = `${oc.dia_semana}, ${oc.data_br} • ${oc.horario}–${oc.horario_fim}`;
-
-      const right = document.createElement("span");
-      right.style.fontWeight = "600";
-      right.textContent =
-        oc.status === "livre"
-          ? oc.usa_override
-            ? "Será criada (exceção de bloqueio)"
-            : "Livre — será criada"
-          : `Pulada: ${oc.motivo_pulada || "ocupada"}`;
-
-      row.appendChild(left);
-      row.appendChild(right);
-      list.appendChild(row);
-    }
-
-    box.classList.remove("hidden");
-    state.recPreviaOk = res.total_livres > 0;
-    document.getElementById("btn-rec-confirmar").disabled = !state.recPreviaOk;
-  } catch (err) {
-    showToast(err.message, "error");
-  }
-});
-
-document.getElementById("form-modal-recorrente").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  if (!state.recPreviaOk) {
-    showToast("Clique primeiro em 'Ver prévia das datas' antes de confirmar.", "warning");
-    return;
-  }
-  try {
-    const payload = buildRecurringPayload();
-    const res = await apiFetch("/api/admin/recorrente", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    });
-    showToast(
-      `Série criada! ${res.total_criados} agendamento(s) gravado(s)${
-        res.total_puladas > 0 ? ` e ${res.total_puladas} data(s) pulada(s).` : "."
-      }`
-    );
-    elModalRec.classList.add("hidden");
-    await refreshActiveViews();
-  } catch (err) {
-    showToast(err.message, "error");
-  }
+  openAppointmentModal(null, {
+    cliente_nome: state.fichaClienteAtual.nome,
+    cliente_telefone: state.fichaClienteAtual.telefone,
+    recorrente: true,
+  });
 });
 
 // ============================================================================
@@ -2523,24 +2556,184 @@ function getCurrentMonthBoundsYMD() {
   };
 }
 
+function maskDateInputBR(raw) {
+  const digits = String(raw || "").replace(/\D/g, "").slice(0, 8);
+  if (digits.length <= 2) return digits;
+  if (digits.length <= 4) return `${digits.slice(0, 2)}/${digits.slice(2)}`;
+  return `${digits.slice(0, 2)}/${digits.slice(2, 4)}/${digits.slice(4)}`;
+}
+
+function parseDateBRToYMD(val) {
+  const s = String(val || "").trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(s);
+  if (!m) return null;
+  const dd = Number(m[1]);
+  const mm = Number(m[2]);
+  const yyyy = Number(m[3]);
+  if (mm < 1 || mm > 12 || dd < 1 || dd > 31) return null;
+  const dt = new Date(Date.UTC(yyyy, mm - 1, dd));
+  if (
+    dt.getUTCFullYear() !== yyyy ||
+    dt.getUTCMonth() !== mm - 1 ||
+    dt.getUTCDate() !== dd
+  ) {
+    return null;
+  }
+  return `${yyyy}-${String(mm).padStart(2, "0")}-${String(dd).padStart(2, "0")}`;
+}
+
+function attachDateBRMask(inputEl) {
+  if (!inputEl) return;
+  inputEl.addEventListener("input", () => {
+    inputEl.value = maskDateInputBR(inputEl.value);
+  });
+}
+
+attachDateBRMask(document.getElementById("fin-data-inicio"));
+attachDateBRMask(document.getElementById("fin-data-fim"));
+
+function createFinSvgIcon(kind) {
+  const svgNS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(svgNS, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  if (kind === "edit") {
+    const p1 = document.createElementNS(svgNS, "path");
+    p1.setAttribute("d", "M12 20h9");
+    const p2 = document.createElementNS(svgNS, "path");
+    p2.setAttribute("d", "M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z");
+    svg.appendChild(p1);
+    svg.appendChild(p2);
+  } else {
+    const p1 = document.createElementNS(svgNS, "path");
+    p1.setAttribute("d", "M3 6h18");
+    const p2 = document.createElementNS(svgNS, "path");
+    p2.setAttribute("d", "M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2");
+    const p3 = document.createElementNS(svgNS, "path");
+    p3.setAttribute("d", "M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6");
+    svg.appendChild(p1);
+    svg.appendChild(p2);
+    svg.appendChild(p3);
+  }
+  return svg;
+}
+
 function ensureFinanceiroDefaultPeriod() {
   const elIni = document.getElementById("fin-data-inicio");
   const elFim = document.getElementById("fin-data-fim");
   if (!elIni.value || !elFim.value) {
     const b = getCurrentMonthBoundsYMD();
-    elIni.value = b.inicio;
-    elFim.value = b.fim;
+    elIni.value = formatDateBRFromYMD(b.inicio);
+    elFim.value = formatDateBRFromYMD(b.fim);
   }
+}
+
+function renderFinanceiroResumoFormas(itens) {
+  const strip = document.getElementById("fin-resumo-formas");
+  if (!strip) return;
+  strip.innerHTML = "";
+
+  if (!itens || itens.length === 0) {
+    strip.classList.add("hidden");
+    return;
+  }
+
+  const buckets = new Map();
+  for (const l of itens) {
+    const label = !l.pago
+      ? "Sem Pagamento"
+      : l.forma_pagamento && l.forma_pagamento.trim()
+      ? l.forma_pagamento.trim()
+      : "Não informada";
+    if (!buckets.has(label)) {
+      buckets.set(label, {
+        label,
+        qty: 0,
+        netCentavos: 0,
+        hasReceita: false,
+        hasDespesa: false,
+        unpaid: !l.pago,
+      });
+    }
+    const b = buckets.get(label);
+    b.qty += 1;
+    if (l.tipo === "despesa") {
+      b.netCentavos -= l.valor_centavos;
+      b.hasDespesa = true;
+    } else {
+      b.netCentavos += l.valor_centavos;
+      b.hasReceita = true;
+    }
+  }
+
+  const ordered = Array.from(buckets.values()).filter((b) => b.qty > 0);
+  if (ordered.length === 0) {
+    strip.classList.add("hidden");
+    return;
+  }
+
+  for (const b of ordered) {
+    const card = document.createElement("div");
+    card.className = "fin-summary-card";
+
+    const top = document.createElement("div");
+    top.className = "fin-summary-top";
+
+    const icon = document.createElement("span");
+    const isOnlyExpense = b.hasDespesa && !b.hasReceita;
+    icon.className = `fin-summary-icon ${b.unpaid ? "unpaid" : isOnlyExpense ? "expense" : "paid"}`;
+    icon.textContent = b.unpaid ? "…" : isOnlyExpense ? "↓" : "R$";
+
+    const qty = document.createElement("span");
+    qty.className = "fin-summary-qty";
+    qty.textContent = String(b.qty);
+
+    top.appendChild(icon);
+    top.appendChild(qty);
+
+    const name = document.createElement("div");
+    name.className = "fin-summary-name";
+    name.textContent = b.label;
+    name.title = b.label;
+
+    const val = document.createElement("div");
+    val.className = `fin-summary-val ${
+      b.netCentavos < 0 ? "despesa" : b.netCentavos > 0 ? "receita" : ""
+    }`;
+    val.textContent =
+      b.netCentavos < 0
+        ? `− ${formatBRL(Math.abs(b.netCentavos))}`
+        : formatBRL(b.netCentavos);
+
+    card.appendChild(top);
+    card.appendChild(name);
+    card.appendChild(val);
+    strip.appendChild(card);
+  }
+
+  strip.classList.remove("hidden");
 }
 
 async function loadFinanceiro() {
   const listEl = document.getElementById("fin-list");
   const countEl = document.getElementById("fin-count");
+  const bannerEl = document.getElementById("fin-periodo-banner");
   if (!listEl) return;
   ensureFinanceiroDefaultPeriod();
 
-  const di = document.getElementById("fin-data-inicio").value;
-  const df = document.getElementById("fin-data-fim").value;
+  const diInput = document.getElementById("fin-data-inicio");
+  const dfInput = document.getElementById("fin-data-fim");
+  const di = parseDateBRToYMD(diInput.value);
+  const df = parseDateBRToYMD(dfInput.value);
+
+  if (!di || !df) {
+    showToast("Informe o período no formato dd/mm/aaaa (ex: 01/12/2026).", "error");
+    return;
+  }
+
+  diInput.value = formatDateBRFromYMD(di);
+  dfInput.value = formatDateBRFromYMD(df);
 
   try {
     const params = new URLSearchParams({ data_inicio: di, data_fim: df });
@@ -2550,15 +2743,20 @@ async function loadFinanceiro() {
     document.getElementById("fin-total-despesas").textContent = data.total_despesas_formatado;
     const saldoEl = document.getElementById("fin-saldo");
     saldoEl.textContent = data.saldo_formatado;
-    saldoEl.style.color =
-      data.saldo_centavos < 0
-        ? "var(--danger)"
-        : data.saldo_centavos > 0
-        ? "var(--success)"
-        : "var(--primary)";
+    saldoEl.classList.remove("positivo", "negativo");
+    if (data.saldo_centavos < 0) saldoEl.classList.add("negativo");
+    else if (data.saldo_centavos > 0) saldoEl.classList.add("positivo");
+
+    const inicioBr = formatDateBRFromYMD(data.data_inicio);
+    const fimBr = formatDateBRFromYMD(data.data_fim);
+    if (bannerEl) {
+      bannerEl.textContent = `Período: ${inicioBr} a ${fimBr}`;
+    }
 
     const itens = data.lancamentos || [];
-    countEl.textContent = `${itens.length} lançamento(s) entre ${formatDateBRFromYMD(data.data_inicio)} e ${formatDateBRFromYMD(data.data_fim)}.`;
+    renderFinanceiroResumoFormas(itens);
+
+    countEl.textContent = `${itens.length} lançamento(s) entre ${inicioBr} e ${fimBr}.`;
     listEl.innerHTML = "";
 
     if (itens.length === 0) {
@@ -2571,48 +2769,30 @@ async function loadFinanceiro() {
 
     for (const l of itens) {
       const row = document.createElement("div");
-      row.className = `fin-item tipo-${l.tipo}`;
+      row.className = `fin-item-compact tipo-${l.tipo}`;
 
-      const left = document.createElement("div");
-
-      const top = document.createElement("div");
-      top.style.display = "flex";
-      top.style.alignItems = "center";
-      top.style.gap = "8px";
-      top.style.flexWrap = "wrap";
-
-      const tipoBadge = document.createElement("span");
-      tipoBadge.className = `badge badge-${l.tipo}`;
-      tipoBadge.textContent = l.tipo === "receita" ? "Receita" : "Despesa";
-      top.appendChild(tipoBadge);
-
-      const statusBadge = document.createElement("span");
-      statusBadge.className = l.pago ? "badge badge-pago" : "badge badge-warning";
-      statusBadge.textContent = l.pago ? "Pago" : "Pendente";
-      top.appendChild(statusBadge);
-
-      if (l.forma_pagamento) {
-        const fpBadge = document.createElement("span");
-        fpBadge.className = "badge badge-concluido";
-        fpBadge.textContent = l.forma_pagamento;
-        top.appendChild(fpBadge);
-      }
-
-      if (l.agendamento_id) {
-        const agBadge = document.createElement("span");
-        agBadge.className = "badge badge-site";
-        agBadge.textContent = "Atendimento";
-        top.appendChild(agBadge);
-      }
+      // Linha 1: descrição em negrito à esquerda, valor à direita
+      const topLine = document.createElement("div");
+      topLine.className = "fin-row-top";
 
       const desc = document.createElement("div");
-      desc.style.fontWeight = "700";
-      desc.style.marginTop = "5px";
+      desc.className = "fin-desc";
       desc.textContent = l.descricao;
 
-      const meta = document.createElement("div");
-      meta.style.fontSize = "0.84rem";
-      meta.style.color = "var(--text-muted)";
+      const valEl = document.createElement("div");
+      valEl.className = `fin-valor ${l.tipo}`;
+      valEl.textContent = `${l.tipo === "despesa" ? "− " : "+ "}${l.valor_formatado}`;
+
+      topLine.appendChild(desc);
+      topLine.appendChild(valEl);
+
+      // Linha 2: data + cliente/serviço + selos discretos à esquerda, ícones Editar/Excluir à direita
+      const bottomLine = document.createElement("div");
+      bottomLine.className = "fin-row-bottom";
+
+      const metaGroup = document.createElement("div");
+      metaGroup.className = "fin-meta-group";
+
       const metaParts = [l.data_br];
       if (l.cliente_nome && l.servico_nome) {
         metaParts.push(`${l.cliente_nome} (${l.servico_nome})`);
@@ -2620,35 +2800,58 @@ async function loadFinanceiro() {
       if (l.observacao) {
         metaParts.push(l.observacao);
       }
-      meta.textContent = metaParts.join(" • ");
+      const metaText = document.createElement("span");
+      metaText.className = "fin-meta-text";
+      metaText.textContent = metaParts.join(" • ");
+      metaGroup.appendChild(metaText);
 
-      left.appendChild(top);
-      left.appendChild(desc);
-      left.appendChild(meta);
+      const tipoBadge = document.createElement("span");
+      tipoBadge.className = `badge badge-mini badge-${l.tipo}`;
+      tipoBadge.textContent = l.tipo === "receita" ? "Receita" : "Despesa";
+      metaGroup.appendChild(tipoBadge);
 
-      const right = document.createElement("div");
-      right.style.display = "flex";
-      right.style.alignItems = "center";
-      right.style.gap = "10px";
-      right.style.flexWrap = "wrap";
+      const statusBadge = document.createElement("span");
+      statusBadge.className = l.pago
+        ? "badge badge-mini badge-pago"
+        : "badge badge-mini badge-warning";
+      statusBadge.textContent = l.pago ? "Pago" : "Pendente";
+      metaGroup.appendChild(statusBadge);
 
-      const valEl = document.createElement("div");
-      valEl.className = `fin-valor ${l.tipo}`;
-      valEl.textContent = `${l.tipo === "despesa" ? "− " : "+ "}${l.valor_formatado}`;
-      right.appendChild(valEl);
+      if (l.forma_pagamento) {
+        const fpBadge = document.createElement("span");
+        fpBadge.className = "badge badge-mini badge-concluido";
+        fpBadge.textContent = l.forma_pagamento;
+        metaGroup.appendChild(fpBadge);
+      }
+
+      if (l.agendamento_id) {
+        const agBadge = document.createElement("span");
+        agBadge.className = "badge badge-mini badge-site";
+        agBadge.textContent = "Atendimento";
+        metaGroup.appendChild(agBadge);
+      }
+
+      bottomLine.appendChild(metaGroup);
 
       if (!l.agendamento_id) {
+        const actions = document.createElement("div");
+        actions.className = "fin-row-actions";
+
         const btnEdit = document.createElement("button");
         btnEdit.type = "button";
-        btnEdit.className = "btn btn-outline btn-sm";
-        btnEdit.textContent = "Editar";
+        btnEdit.className = "fin-icon-btn";
+        btnEdit.title = "Editar";
+        btnEdit.setAttribute("aria-label", "Editar");
+        btnEdit.appendChild(createFinSvgIcon("edit"));
         btnEdit.addEventListener("click", () => openLancamentoModal(l));
-        right.appendChild(btnEdit);
+        actions.appendChild(btnEdit);
 
         const btnDel = document.createElement("button");
         btnDel.type = "button";
-        btnDel.className = "btn btn-danger btn-sm";
-        btnDel.textContent = "Excluir";
+        btnDel.className = "fin-icon-btn danger";
+        btnDel.title = "Excluir";
+        btnDel.setAttribute("aria-label", "Excluir");
+        btnDel.appendChild(createFinSvgIcon("delete"));
         btnDel.addEventListener("click", async () => {
           if (!window.confirm(`Excluir o lançamento "${l.descricao}"?`)) return;
           try {
@@ -2659,11 +2862,13 @@ async function loadFinanceiro() {
             showToast(err.message, "error");
           }
         });
-        right.appendChild(btnDel);
+        actions.appendChild(btnDel);
+
+        bottomLine.appendChild(actions);
       }
 
-      row.appendChild(left);
-      row.appendChild(right);
+      row.appendChild(topLine);
+      row.appendChild(bottomLine);
       listEl.appendChild(row);
     }
   } catch (err) {
@@ -2678,8 +2883,8 @@ document.getElementById("form-filtro-financeiro").addEventListener("submit", (e)
 
 document.getElementById("btn-fin-mes-atual").addEventListener("click", () => {
   const b = getCurrentMonthBoundsYMD();
-  document.getElementById("fin-data-inicio").value = b.inicio;
-  document.getElementById("fin-data-fim").value = b.fim;
+  document.getElementById("fin-data-inicio").value = formatDateBRFromYMD(b.inicio);
+  document.getElementById("fin-data-fim").value = formatDateBRFromYMD(b.fim);
   loadFinanceiro();
 });
 

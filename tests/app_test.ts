@@ -3164,3 +3164,207 @@ Deno.test("33. Agendamento concluído SEM pagamento não cria lançamento no fin
   assertEquals(finDepois.total_receitas_centavos, 8500);
   assertEquals(finDepois.lancamentos[0].forma_pagamento, "Dinheiro");
 });
+
+Deno.test("34. Recorrente dentro de Novo Agendamento: sem botão '+ Recorrente' solto, toggle desligado por padrão e integridade de IDs no painel", async () => {
+  const readFileBytes = (Deno as unknown as { readFile(path: string): Promise<Uint8Array> }).readFile;
+  const adminHtml = new TextDecoder().decode(await readFileBytes("./public/admin.html"));
+  const adminJs = new TextDecoder().decode(await readFileBytes("./public/admin.js"));
+
+  // Não existe mais botão "+ Recorrente" solto na Agenda, em Todos os agendamentos ou em Clientes
+  assert(!adminHtml.includes("btn-new-recurring"), "Agenda não deve ter botão + Recorrente solto");
+  assert(!adminHtml.includes("btn-todos-new-recurring"), "Todos os agendamentos não deve ter botão + Recorrente solto");
+  assert(!adminHtml.includes("btn-clientes-recorrente"), "Clientes não deve ter botão + Recorrente solto");
+  assert(!adminHtml.includes(">+ Recorrente<"), "Não deve existir texto '+ Recorrente' solto no HTML");
+
+  // Dentro de #modal-agendamento existe o toggle "Agendamento recorrente" desligado por padrão
+  const modalAgStart = adminHtml.indexOf('id="modal-agendamento"');
+  const modalCliStart = adminHtml.indexOf('id="modal-cliente"');
+  assert(modalAgStart > 0 && modalCliStart > modalAgStart);
+  const modalAgHtml = adminHtml.slice(modalAgStart, modalCliStart);
+
+  assert(
+    modalAgHtml.includes('id="ag-recorrente-ativo"') &&
+      modalAgHtml.includes("Agendamento recorrente"),
+    "Modal Novo Agendamento deve ter a opção 'Agendamento recorrente'"
+  );
+  assert(
+    !modalAgHtml.includes('id="ag-recorrente-ativo" checked'),
+    "Opção 'Agendamento recorrente' deve vir desligada por padrão"
+  );
+  assert(
+    modalAgHtml.includes('id="ag-recorrente-fields" class="ag-rec-fields hidden"'),
+    "Campos de recorrência devem iniciar ocultos até ligar o toggle"
+  );
+  assert(
+    modalAgHtml.includes('id="ag-rec-frequencia"') &&
+      modalAgHtml.includes('id="ag-rec-dia-semana"') &&
+      modalAgHtml.includes('id="ag-rec-num-ocorrencias"') &&
+      modalAgHtml.includes('id="ag-rec-data-fim"') &&
+      modalAgHtml.includes('id="btn-ag-rec-previa"'),
+    "Campos de frequência, dia da semana, repetições, data final e prévia devem existir dentro do modal"
+  );
+
+  // Integridade: todos os IDs usados com getElementById em admin.js existem em admin.html
+  const htmlIds = new Set([...adminHtml.matchAll(/id="([^"]+)"/g)].map((m) => m[1]));
+  const jsIds = [...adminJs.matchAll(/getElementById\("([^"]+)"\)/g)].map((m) => m[1]);
+  const missing = [...new Set(jsIds.filter((id) => !htmlIds.has(id)))];
+  assertEquals(missing, [], `IDs referenciados em admin.js ausentes em admin.html: ${missing.join(", ")}`);
+});
+
+Deno.test("35. Recorrência semanal pelo formulário unificado (nome + telefone) cria série normalmente", async () => {
+  const repo = new InMemoryRepository();
+  const env = createTestEnv();
+
+  const payload = {
+    cliente_nome: "Juliana Recorrente",
+    cliente_telefone: "5514998887766",
+    servico_id: 7, // Manicure mão simples (90 min)
+    dia_semana: 5, // Sexta-feira
+    horario: "10:00",
+    frequencia: "semanal",
+    data_inicio: "2026-12-11",
+    num_ocorrencias: 4,
+    override_bloqueio: false,
+  };
+
+  // 1) Prévia
+  const prevRes = await handleApiRequest(
+    new Request("https://espaco-romero.pages.dev/api/admin/recorrente/previa", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Admin-Password": env.ADMIN_PASSWORD!,
+      },
+      body: JSON.stringify(payload),
+    }),
+    { env, repo, nowMs: () => FIXED_NOW_MS }
+  );
+  assertEquals(prevRes.status, 200);
+  const prevData = await prevRes.json();
+  assertEquals(prevData.total_livres, 4);
+  assertEquals(prevData.total_puladas, 0);
+
+  // 2) Criação da série
+  const createRes = await handleApiRequest(
+    new Request("https://espaco-romero.pages.dev/api/admin/recorrente", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Admin-Password": env.ADMIN_PASSWORD!,
+      },
+      body: JSON.stringify(payload),
+    }),
+    { env, repo, nowMs: () => FIXED_NOW_MS }
+  );
+  assertEquals(createRes.status, 201);
+  const createData = await createRes.json();
+  assertEquals(createData.total_criados, 4);
+  assert(Boolean(createData.serie_id), "Deve retornar serie_id");
+
+  const todos = await repo.listAllAgendamentos();
+  assertEquals(todos.length, 4);
+  assert(todos.every((a) => a.serie_id === createData.serie_id));
+});
+
+Deno.test("36. Financeiro no estilo Tua Agenda: datas dd/mm/aaaa, resumo por forma, lista compacta e totais fixos visíveis", async () => {
+  const repo = new InMemoryRepository();
+  const env = createTestEnv();
+
+  // Cadastra 1 despesa paga em Cartão de crédito (R$ 1.100,00) e 1 receita paga em Pix (R$ 600,00)
+  const r1 = await handleApiRequest(
+    new Request("https://espaco-romero.pages.dev/api/admin/financeiro", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Admin-Password": env.ADMIN_PASSWORD!,
+      },
+      body: JSON.stringify({
+        tipo: "despesa",
+        descricao: "Claude IA",
+        valor_centavos: 110000,
+        data: "2026-12-11",
+        pago: true,
+        forma_pagamento: "Cartão de crédito",
+      }),
+    }),
+    { env, repo, nowMs: () => FIXED_NOW_MS }
+  );
+  assertEquals(r1.status, 201);
+
+  const r2 = await handleApiRequest(
+    new Request("https://espaco-romero.pages.dev/api/admin/financeiro", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Admin-Password": env.ADMIN_PASSWORD!,
+      },
+      body: JSON.stringify({
+        tipo: "receita",
+        descricao: "Pagamento 13º",
+        valor_centavos: 60000,
+        data: "2026-12-11",
+        pago: true,
+        forma_pagamento: "Pix",
+      }),
+    }),
+    { env, repo, nowMs: () => FIXED_NOW_MS }
+  );
+  assertEquals(r2.status, 201);
+
+  // Consulta período 01/12/2026 a 31/12/2026
+  const finRes = await handleApiRequest(
+    new Request("https://espaco-romero.pages.dev/api/admin/financeiro?data_inicio=2026-12-01&data_fim=2026-12-31", {
+      headers: { "X-Admin-Password": env.ADMIN_PASSWORD! },
+    }),
+    { env, repo, nowMs: () => FIXED_NOW_MS }
+  );
+  assertEquals(finRes.status, 200);
+  const finData = await finRes.json();
+  assertEquals(finData.lancamentos.length, 2);
+  assertEquals(finData.total_receitas_centavos, 60000);
+  assertEquals(finData.total_despesas_centavos, 110000);
+  assertEquals(finData.saldo_centavos, -50000);
+  for (const l of finData.lancamentos) {
+    assert(/^\d{2}\/\d{2}\/\d{4}$/.test(l.data_br), `Data deve estar em dd/mm/aaaa, veio ${l.data_br}`);
+    assert(Boolean(l.descricao && l.valor_formatado && l.tipo && l.forma_pagamento));
+    assertEquals(l.pago, true);
+  }
+
+  // Verifica HTML/CSS/JS do Financeiro: inputs dd/mm/aaaa (não type="date"), resumo por forma, lista compacta e totais fixos
+  const readFileBytes = (Deno as unknown as { readFile(path: string): Promise<Uint8Array> }).readFile;
+  const adminHtml = new TextDecoder().decode(await readFileBytes("./public/admin.html"));
+  const adminJs = new TextDecoder().decode(await readFileBytes("./public/admin.js"));
+  const stylesCss = new TextDecoder().decode(await readFileBytes("./public/styles.css"));
+
+  const finSectionStart = adminHtml.indexOf('id="tab-financeiro"');
+  const assistSectionStart = adminHtml.indexOf('id="tab-assistente"');
+  assert(finSectionStart > 0 && assistSectionStart > finSectionStart);
+  const finHtml = adminHtml.slice(finSectionStart, assistSectionStart);
+
+  assert(
+    !finHtml.includes('type="date"'),
+    "Período do Financeiro não deve usar input type='date' (evita mm/dd/aaaa em navegadores EN)"
+  );
+  assert(
+    finHtml.includes('id="fin-data-inicio"') &&
+      finHtml.includes('id="fin-data-fim"') &&
+      finHtml.includes('placeholder="dd/mm/aaaa"'),
+    "Inputs do período devem usar máscara dd/mm/aaaa"
+  );
+  assert(finHtml.includes('id="fin-resumo-formas"'), "Deve ter faixa de resumo por forma de pagamento");
+  assert(finHtml.includes('class="fin-totals-sticky"'), "Totais devem ficar na faixa compacta fixa");
+  assert(
+    adminJs.includes("renderFinanceiroResumoFormas") &&
+      adminJs.includes("parseDateBRToYMD") &&
+      adminJs.includes("fin-item-compact") &&
+      adminJs.includes('setAttribute("aria-label", "Editar")') &&
+      adminJs.includes('setAttribute("aria-label", "Excluir")'),
+    "admin.js deve renderizar resumo por forma, itens compactos com Editar/Excluir e datas dd/mm/aaaa"
+  );
+  assert(
+    stylesCss.includes(".fin-totals-sticky") &&
+      stylesCss.includes("position: sticky") &&
+      stylesCss.includes("grid-template-columns: repeat(3, 1fr)"),
+    "CSS deve manter os 3 totais lado a lado e sempre visíveis com position: sticky"
+  );
+});
