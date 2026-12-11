@@ -324,10 +324,142 @@ function formatSlotSummary(s: SlotDisponivel) {
   };
 }
 
+export function isAskingAboutOwnBookings(userText: string): boolean {
+  const norm = normalizeAsciiLower(userText);
+  if (/\b(cancelar|cancele|desmarcar|remarcar|remarque|mudar|trocar)\b/.test(norm)) {
+    return false;
+  }
+  return (
+    /(que data|qual data|qual dia|que dia|que horas|qual horario|quando).*(marcad|agendad|meu horario|meu agendamento)/.test(
+      norm
+    ) ||
+    /(tenho|tem).*(agendamento|horario marcado|alguma coisa marcada|algo marcado|marcado pra mim|marcada pra mim|agendado pra mim|agendada pra mim)/.test(
+      norm
+    ) ||
+    /(meus agendamentos|meu agendamento|meu horario marcado|o que.*tenho (marcad|agendad)|estou agendad|ja estou marcad)/.test(
+      norm
+    )
+  );
+}
+
+function formatRealBookingsReply(agendamentos: Agendamento[], clienteNome: string): string {
+  if (agendamentos.length === 0) {
+    return "Você não tem nenhum agendamento marcado comigo. Quer marcar um horário?";
+  }
+  const saudacao = clienteNome ? `${clienteNome}, ` : "";
+  if (agendamentos.length === 1) {
+    const a = agendamentos[0];
+    const p = toSaoPauloParts(a.inicio);
+    const precoTxt =
+      a.preco_centavos !== undefined ? ` (${formatCurrencyBRL(a.preco_centavos)})` : "";
+    return `${saudacao}seu agendamento ativo é ${a.servico_nome || "atendimento"}${precoTxt} para ${p.weekdayName}, ${p.shortDateBR} às ${p.time}.`;
+  }
+  const itens = agendamentos.map((a) => {
+    const p = toSaoPauloParts(a.inicio);
+    return `- ${a.servico_nome || "Atendimento"}: ${p.weekdayShort}, ${p.shortDateBR} às ${p.time}`;
+  });
+  return `${saudacao}seus agendamentos ativos são:\n${itens.join("\n")}`;
+}
+
+function claimsBookingConfirmedOrExists(reply: string): boolean {
+  const norm = normalizeAsciiLower(reply);
+  // Ignora respostas que explicitamente dizem que NÃO existe agendamento ou estão apenas pedindo confirmação/nome/horário
+  if (
+    /(nao tem nenhum agendamento|nao encontrei nenhum agendamento|nao consegui registrar|ainda nao esta marcado|posso confirmar|confirma\?|qual e o seu nome|qual o seu nome|qual voce prefere)/.test(
+      norm
+    )
+  ) {
+    return false;
+  }
+  return /(prontinho|agendamento confirmado|horario confirmado|esta marcado|esta agendado|marcado para|marcada para|agendado para|agendada para|marquei para|agendei para|te mando um lembrete um dia antes|voce tem .+ (marcado|marcada|agendado|agendada))/.test(
+    norm
+  );
+}
+
+function enforceDatabaseTruthOnReply(opts: {
+  reply: string;
+  userText: string;
+  agendamentosReais: Agendamento[];
+  bookingCommittedId: number | null;
+  lastBlockedGuidanceReply: string | null;
+  clienteNome: string;
+  telefone: string;
+}): string {
+  const {
+    reply,
+    userText,
+    agendamentosReais,
+    bookingCommittedId,
+    lastBlockedGuidanceReply,
+    clienteNome,
+    telefone,
+  } = opts;
+
+  const askingOwn = isAskingAboutOwnBookings(userText);
+
+  // 1. Pergunta sobre agendamentos existentes: a ÚNICA fonte da verdade é a tabela `agendamentos` deste telefone
+  if (askingOwn) {
+    if (agendamentosReais.length === 0) {
+      const mentionsDateOrTime =
+        /\b\d{1,2}\/\d{1,2}\b/.test(reply) ||
+        /\b\d{1,2}\s*:\s*\d{2}\b/.test(reply) ||
+        /\b\d{1,2}\s*h\b/i.test(reply);
+      const statesNone =
+        /(n[aã]o tem|nenhum|sem agendamento|n[aã]o encontr|nada marcado)/i.test(reply);
+
+      if (mentionsDateOrTime || !statesNone) {
+        console.warn(
+          `[Guardrail] Bloqueada invenção de agendamento pelo histórico (banco vazio) para ${telefone}: "${reply}"`
+        );
+        return "Você não tem nenhum agendamento marcado comigo. Quer marcar um horário?";
+      }
+      return reply;
+    }
+
+    // Há agendamentos reais no banco: confere se todas as datas DD/MM citadas na resposta existem no banco
+    const realShortDates = new Set(
+      agendamentosReais.map((a) => toSaoPauloParts(a.inicio).shortDateBR)
+    );
+    const mentionedDates = reply.match(/\b\d{1,2}\/\d{1,2}\b/g) ?? [];
+    const citedFakeDate = mentionedDates.some((d) => !realShortDates.has(d));
+    const citedAnyRealDate = agendamentosReais.some((a) => {
+      const p = toSaoPauloParts(a.inicio);
+      return reply.includes(p.shortDateBR) && (reply.includes(p.time) || reply.includes(formatFriendlyHour(p.time)));
+    });
+
+    if (citedFakeDate || !citedAnyRealDate) {
+      console.warn(
+        `[Guardrail] Resposta sobre agendamentos divergiu da tabela agendamentos para ${telefone}; corrigindo com dados reais do banco.`
+      );
+      return formatRealBookingsReply(agendamentosReais, clienteNome);
+    }
+
+    return reply;
+  }
+
+  // 2. Fora de consulta de agendamentos existentes: NUNCA permitir texto dizendo "Prontinho / marcado / agendado"
+  // sem que uma linha real tenha sido gravada (ou confirmada idempotente) na tabela `agendamentos` neste turno!
+  if (claimsBookingConfirmedOrExists(reply) && bookingCommittedId === null) {
+    console.warn(
+      `[Guardrail] Bloqueada confirmação falsa sem gravação em agendamentos para ${telefone}: "${reply}"`
+    );
+    if (lastBlockedGuidanceReply) {
+      return lastBlockedGuidanceReply;
+    }
+    if (agendamentosReais.length === 0) {
+      return "Ainda não consegui registrar esse agendamento no sistema. Pode me confirmar o serviço, o dia e o horário desejado para eu verificar e marcar pra você?";
+    }
+    return "Ainda não consegui confirmar esse novo agendamento no sistema. Pode me informar o serviço, o dia e o horário certinho para eu tentar novamente?";
+  }
+
+  return reply;
+}
+
 function buildSystemInstruction(
   config: Configuracoes,
   servicosAtivos: Servico[],
   clienteNome: string,
+  agendamentosReais: Agendamento[],
   nowMs: number
 ): string {
   const nowParts = toSaoPauloParts(nowMs);
@@ -351,9 +483,28 @@ function buildSystemInstruction(
     ? `"${clienteNome}" (NOME JÁ CADASTRADO — NÃO pergunte o nome novamente; use "${clienteNome}" e pode chamá-la pelo nome)`
     : `AINDA NÃO INFORMADO (OBRIGATÓRIO perguntar o nome da cliente antes de gravar qualquer agendamento!)`;
 
+  const agendamentosBancoTexto =
+    agendamentosReais.length === 0
+      ? `- NENHUM agendamento ativo na tabela \`agendamentos\` para este telefone.
+ATENÇÃO CRÍTICA: Mesmo que o histórico da conversa mencione algum horário "marcado" no passado, ele NÃO existe mais no banco de dados. NUNCA diga que a cliente tem agendamento se esta lista estiver vazia! Se ela perguntar que data está marcada, responda: "Você não tem nenhum agendamento marcado comigo. Quer marcar um horário?"`
+      : agendamentosReais
+          .map((a) => {
+            const p = toSaoPauloParts(a.inicio);
+            const pFim = toSaoPauloParts(a.fim);
+            const preco =
+              a.preco_centavos !== undefined
+                ? formatCurrencyBRL(a.preco_centavos)
+                : "";
+            return `- ID ${a.id}: ${a.servico_nome || "Serviço"} ${preco} — ${p.weekdayName}, ${p.dateBR} das ${p.time} às ${pFim.time} (status: ${a.status}, nome: ${a.cliente_nome})`;
+          })
+          .join("\n");
+
   return `Você é "${config.nome_assistente}", assistente virtual de atendimento no WhatsApp do salão **Espaço Romero** (1 profissional).
 Data e hora atual em São Paulo: ${nowParts.weekdayName}, ${nowParts.dateBR} às ${nowParts.time}.
 Nome cadastrado da cliente: ${statusNomeCliente}
+
+AGENDAMENTOS REAIS ATIVOS NO BANCO PARA ESTE TELEFONE (ÚNICA FONTE DE VERDADE):
+${agendamentosBancoTexto}
 
 HORÁRIO DE FUNCIONAMENTO DO SALÃO:
 - Dias de funcionamento: ${diasAtivos}
@@ -376,28 +527,33 @@ PERSONALIDADE E TOM:
 ${regraEmoji}
 
 REGRAS DURAS INVIOLÁVEIS:
-1. NUNCA invente preço, duração, serviço ou horário livre. Use apenas o catálogo acima e SEMPRE chame \`consultar_disponibilidade\` para checar horários na agenda antes de afirmar que um horário está livre.
-2. NUNCA INVENTE HORÁRIO: se a cliente disser apenas o dia (ex: "amanhã", "terça", "sexta") sem informar a hora, NUNCA escolha um horário por conta própria e NUNCA grave agendamento. Consulte \`consultar_disponibilidade\` para aquele dia, confirme o dia, serviço, preço e duração e pergunte qual horário ela prefere oferecendo 2 ou 3 horários livres (ex: "Sexta, 11/12, para manicure na mão (R$ 35,00, 1h30). Tenho livre às 09:30, 13:00 e 16:30. Qual você prefere?").
-3. SEMPRE CONFIRMAR ANTES DE GRAVAR:
+1. FONTE ÚNICA DA VERDADE É O BANCO DE DADOS (\`agendamentos\` e \`catalogo_servicos\`), NUNCA O HISTÓRICO DA CONVERSA:
+   - Mensagens antigas no histórico dizendo "marcado!" ou "Prontinho!" NÃO provam que o agendamento existe hoje.
+   - Para responder "que data você tem marcada?", "tenho algum agendamento?" ou "quando é meu horário?", consulte SEMPRE \`consultar_meus_agendamentos\` (ou a seção AGENDAMENTOS REAIS ATIVOS NO BANCO acima). Se não houver nenhum registro ativo no banco para este telefone, responda: "Você não tem nenhum agendamento marcado comigo. Quer marcar um horário?"
+   - NUNCA invente preço, duração, serviço, horário livre ou agendamento.
+2. NUNCA DIGA "MARCADO" / "AGENDADO" / "PRONTINHO" SEM GRAVAR NO BANCO:
+   - Você SÓ pode confirmar um novo agendamento depois de chamar \`criar_agendamento\` e receber \`sucesso: true\` com o \`id\` gravado no banco. Se a gravação não acontecer ou falhar, NUNCA diga que marcou.
+3. NUNCA INVENTE HORÁRIO: se a cliente disser apenas o dia (ex: "amanhã", "terça", "sexta") sem informar a hora, NUNCA escolha um horário por conta própria e NUNCA grave agendamento. Consulte \`consultar_disponibilidade\` para aquele dia, confirme o dia, serviço, preço e duração e pergunte qual horário ela prefere oferecendo 2 ou 3 horários livres (ex: "Sexta, 11/12, para manicure na mão (R$ 35,00, 1h30). Tenho livre às 09:30, 13:00 e 16:30. Qual você prefere?").
+4. SEMPRE CONFIRMAR ANTES DE GRAVAR:
    - Dizer "quero fazer X amanhã" ou informar um horário ainda é intenção, NÃO é confirmação.
    - O fluxo obrigatório é: serviço + data + hora + preço -> você mostra o resumo e pergunta "Confirma?" -> SÓ chama \`criar_agendamento\` depois que a cliente responder confirmando ("sim", "isso", "pode confirmar").
    - NUNCA responda "Prontinho, marcado!" sem antes ter essa confirmação explícita e \`criar_agendamento\` retornar \`sucesso: true\`.
-4. Só agende se o serviço inteiro couber no horário (as ferramentas já validam isso).
-5. SE A DATA FOR AMBÍGUA (exemplo: a cliente disse apenas "terça" ou "sexta" sem dizer o dia do mês como "dia 15"):
+5. Só agende se o serviço inteiro couber no horário (as ferramentas já validam isso).
+6. SE A DATA FOR AMBÍGUA (exemplo: a cliente disse apenas "terça" ou "sexta" sem dizer o dia do mês como "dia 15"):
    - Primeiro consulte a disponibilidade na próxima ocorrência desse dia da semana (\`consultar_disponibilidade\`).
    - Se estiver livre, NÃO crie o agendamento ainda: confirme com a cliente a data exata (e peça o horário se ela não tiver dito a hora).
    - Se o horário pedido já estiver ocupado nessa próxima data, avise que está ocupado e já ofereça os 2 horários livres mais próximos retornados pela ferramenta.
-6. NOME OBRIGATÓRIO DA CLIENTE ANTES DE AGENDAR:
+7. NOME OBRIGATÓRIO DA CLIENTE ANTES DE AGENDAR:
    - Antes de confirmar qualquer agendamento, você PRECISA saber o nome da cliente.
    - Se o nome ainda NÃO estiver cadastrado acima (e ela ainda não tiver dito o nome na conversa), verifique a disponibilidade normalmente, mas NÃO grave o agendamento ainda: mostre o resumo (serviço, data, hora e preço) e pergunte o nome dela, por exemplo: "Pra eu confirmar seu horário, qual é o seu nome?"
    - Quando a cliente responder apenas o nome (ex: "Maria"), use esse nome em \`criar_agendamento\` e conclua a confirmação do horário que já estava sendo combinado, sem recomeçar a conversa.
    - Se o nome já estiver cadastrado acima, NUNCA pergunte o nome de novo. Use o nome salvo.
-7. CONFIRMAÇÃO DUPLICADA (IDEMPOTÊNCIA):
+8. CONFIRMAÇÃO DUPLICADA (IDEMPOTÊNCIA):
    - Se \`consultar_disponibilidade\` ou \`criar_agendamento\` indicar \`ja_estava_agendado: true\` ou \`ja_agendado_para_esta_cliente: true\`, significa que o horário já pertence a ESTA MESMA cliente. NUNCA diga que está ocupado e NUNCA ofereça outros horários; responda: "Já está agendado! Seu [serviço] está marcado para [dia], [DD/MM] às [HH:MM], no nome de [nome da cliente]."
-8. Se o horário pedido estiver ocupado por OUTRA pessoa, ofereça SEMPRE os 2 horários livres mais próximos retornados pela ferramenta.
-9. Ao confirmar um agendamento criado com \`criar_agendamento\`, informe sempre: nome da cliente, serviço, data/dia, horário e preço, e avise que enviará um lembrete um dia antes.
-10. Para remarcar ou cancelar, consulte primeiro \`consultar_meus_agendamentos\` e depois use \`remarcar_agendamento\` ou \`cancelar_agendamento\`.
-11. Se você não souber responder algo (ex: dúvidas técnicas fora do catálogo, valores especiais, reclamações, envio de áudio/imagem que não dá para ver) OU se a cliente pedir para falar com a dona/atendente humana, chame \`transferir_para_humana\` e responda: "Vou chamar a dona pra te ajudar nisso, tá?"`;
+9. Se o horário pedido estiver ocupado por OUTRA pessoa, ofereça SEMPRE os 2 horários livres mais próximos retornados pela ferramenta.
+10. Ao confirmar um agendamento criado com \`criar_agendamento\`, informe sempre: nome da cliente, serviço, data/dia, horário e preço, e avise que enviará um lembrete um dia antes.
+11. Para remarcar ou cancelar, consulte primeiro \`consultar_meus_agendamentos\` e depois use \`remarcar_agendamento\` ou \`cancelar_agendamento\`.
+12. Se você não souber responder algo (ex: dúvidas técnicas fora do catálogo, valores especiais, reclamações, envio de áudio/imagem que não dá para ver) OU se a cliente pedir para falar com a dona/atendente humana, chame \`transferir_para_humana\` e responda: "Vou chamar a dona pra te ajudar nisso, tá?"`;
 }
 
 const GEMINI_TOOLS_DECLARATION = [
@@ -565,7 +721,9 @@ interface ToolContext {
   userText: string;
   historicoAnterior: MensagemHistorico[];
   nowMs: number;
+  bookingCommittedId: number | null;
   confirmedActionReply: string | null;
+  lastBlockedGuidanceReply: string | null;
   postCommitError: string | null;
 }
 
@@ -723,17 +881,30 @@ async function executeAssistantTool(
       telefone,
       new Date(nowMs).toISOString()
     );
+    if (lista.length === 0) {
+      return {
+        total: 0,
+        agendamentos: [],
+        mensagem_padrao:
+          "Você não tem nenhum agendamento marcado comigo. Quer marcar um horário?",
+        instrucao:
+          "A tabela agendamentos NÃO tem nenhum registro ativo para este telefone. Ignore qualquer mensagem antiga no histórico e responda que não há nenhum agendamento marcado.",
+      };
+    }
     return {
+      total: lista.length,
       agendamentos: lista.map((a) => {
         const p = toSaoPauloParts(a.inicio);
         const pFim = toSaoPauloParts(a.fim);
         return {
           id: a.id,
+          cliente_nome: a.cliente_nome,
           servico_id: a.servico_id,
           servico_nome: a.servico_nome,
           preco: a.preco_centavos !== undefined ? formatCurrencyBRL(a.preco_centavos) : undefined,
           data: p.date,
           data_br: p.dateBR,
+          data_curta_br: p.shortDateBR,
           dia_semana: p.weekdayName,
           horario: p.time,
           horario_fim: pFim.time,
@@ -788,6 +959,7 @@ async function executeAssistantTool(
         existenteMesmoTelefone.inicio,
         existenteMesmoTelefone.cliente_nome
       );
+      ctx.bookingCommittedId = existenteMesmoTelefone.id;
       ctx.confirmedActionReply = msgIdempotente;
       if (sanitizeRealClientName(existenteMesmoTelefone.cliente_nome)) {
         await repo.updateClienteNomeConversa(
@@ -860,6 +1032,11 @@ async function executeAssistantTool(
             }. Qual você prefere?`
           : "Não há horários livres nesse dia. Quer ver outro dia?";
 
+      const respostaSugerida = dataParts
+        ? `${dataParts.weekdayShort.charAt(0).toUpperCase()}${dataParts.weekdayShort.slice(1)}, ${dataParts.shortDateBR}, para ${servico.nome} (${formatCurrencyBRL(servico.preco_centavos)}, ${formatDuration(servico.duracao_minutos)}). ${listaTexto}`
+        : listaTexto;
+      ctx.lastBlockedGuidanceReply = respostaSugerida;
+
       return {
         sucesso: false,
         requer_horario_cliente: true,
@@ -873,9 +1050,7 @@ async function executeAssistantTool(
         dia_semana_curto: dataParts?.weekdayShort ?? "",
         horarios_sugeridos: sugeridos,
         horarios_livres_no_dia: slotsDia.map((s) => s.horario),
-        resposta_sugerida: dataParts
-          ? `${dataParts.weekdayShort.charAt(0).toUpperCase()}${dataParts.weekdayShort.slice(1)}, ${dataParts.shortDateBR}, para ${servico.nome} (${formatCurrencyBRL(servico.preco_centavos)}, ${formatDuration(servico.duracao_minutos)}). ${listaTexto}`
-          : listaTexto,
+        resposta_sugerida: respostaSugerida,
         instrucao:
           "REGRA DURA: A cliente NÃO informou o horário. NUNCA escolha um horário por conta própria e NUNCA diga 'Prontinho, marcado!'. Confirme o dia, serviço, preço e duração e pergunte qual horário ela prefere oferecendo os horários livres sugeridos acima.",
       };
@@ -959,6 +1134,8 @@ async function executeAssistantTool(
     }
 
     if (!nomeFinal) {
+      const perguntaNome = `Tenho livre ${check.slot.dia_semana_curto}, ${check.slot.data_curta_br} às ${check.slot.horario} para ${servico.nome} (${formatCurrencyBRL(servico.preco_centavos)}). Pra eu confirmar seu horário, qual é o seu nome?`;
+      ctx.lastBlockedGuidanceReply = perguntaNome;
       return {
         sucesso: false,
         requer_nome_cliente: true,
@@ -971,7 +1148,7 @@ async function executeAssistantTool(
         dia_semana: check.slot.dia_semana,
         dia_semana_curto: check.slot.dia_semana_curto,
         horario: check.slot.horario,
-        pergunta_sugerida: `Tenho livre ${check.slot.dia_semana_curto}, ${check.slot.data_curta_br} às ${check.slot.horario} para ${servico.nome} (${formatCurrencyBRL(servico.preco_centavos)}). Pra eu confirmar seu horário, qual é o seu nome?`,
+        pergunta_sugerida: perguntaNome,
         instrucao:
           "O horário está livre, mas o nome da cliente ainda não é conhecido. NÃO grave nem confirme o agendamento ainda: mostre o resumo (serviço, data, hora e preço) e pergunte o nome dela (ex: 'Pra eu confirmar seu horário, qual é o seu nome?').",
       };
@@ -979,6 +1156,8 @@ async function executeAssistantTool(
 
     // 6. REGRA DURA: exigir confirmação explícita da cliente após ver o resumo (serviço + data + hora + preço)
     if (!hasExplicitBookingConfirmation(check.slot, activeHistory, userText)) {
+      const perguntaResumo = `Resumo: ${servico.nome} para ${check.slot.dia_semana_curto}, ${check.slot.data_curta_br} às ${check.slot.horario} (${formatCurrencyBRL(servico.preco_centavos)}), no nome de ${nomeFinal}. Posso confirmar?`;
+      ctx.lastBlockedGuidanceReply = perguntaResumo;
       return {
         sucesso: false,
         requer_confirmacao_resumo: true,
@@ -996,7 +1175,7 @@ async function executeAssistantTool(
           horario: check.slot.horario,
           horario_fim: check.slot.horario_fim,
         },
-        pergunta_sugerida: `Resumo: ${servico.nome} para ${check.slot.dia_semana_curto}, ${check.slot.data_curta_br} às ${check.slot.horario} (${formatCurrencyBRL(servico.preco_centavos)}), no nome de ${nomeFinal}. Posso confirmar?`,
+        pergunta_sugerida: perguntaResumo,
         instrucao:
           "REGRA DURA: A cliente ainda não confirmou explicitamente após ver o resumo. NÃO grave nem diga 'Prontinho, marcado!'. Mostre o resumo (serviço, data, hora, preço e nome) e pergunte se ela confirma.",
       };
@@ -1018,6 +1197,7 @@ async function executeAssistantTool(
         ia_ativa: true,
       });
 
+      ctx.bookingCommittedId = criado.id;
       ctx.confirmedActionReply = formatNewBookingMessage(
         servico,
         check.slot,
@@ -1060,6 +1240,7 @@ async function executeAssistantTool(
             mesmoAposCorrida.inicio,
             mesmoAposCorrida.cliente_nome
           );
+          ctx.bookingCommittedId = mesmoAposCorrida.id;
           ctx.confirmedActionReply = msgIdemp;
           return {
             sucesso: true,
@@ -1158,6 +1339,9 @@ async function executeAssistantTool(
       fim: check.slot.fim_iso,
       lembrete_enviado_em: null,
     });
+
+    ctx.bookingCommittedId = atual.id;
+    ctx.confirmedActionReply = `Remarcado! ${servico.nome} atualizado para ${check.slot.dia_semana_curto}, ${check.slot.data_curta_br} às ${check.slot.horario}.`;
 
     return {
       sucesso: true,
@@ -1399,10 +1583,14 @@ export async function processIncomingWhatsAppTurn(
   }
 
   const servicosAtivos = await repo.listServicos(true);
+  const agendamentosFuturosIniciais = agendamentosCliente.filter(
+    (a) => Date.parse(a.inicio) >= nowMs
+  );
   const systemInstruction = buildSystemInstruction(
     config,
     servicosAtivos,
     nomeConhecido,
+    agendamentosFuturosIniciais,
     nowMs
   );
 
@@ -1414,7 +1602,9 @@ export async function processIncomingWhatsAppTurn(
     userText,
     historicoAnterior,
     nowMs,
+    bookingCommittedId: null,
     confirmedActionReply: null,
+    lastBlockedGuidanceReply: null,
     postCommitError: null,
   };
 
@@ -1604,6 +1794,21 @@ export async function processIncomingWhatsAppTurn(
       finalReply = "Vou chamar a dona pra te ajudar nisso, tá?";
     }
   }
+
+  // TRAVA FINAL CONTRA ALUCINAÇÃO: confere a resposta contra a tabela real `agendamentos` deste telefone
+  const agendamentosReaisAgora = await repo.listAgendamentosAtivosPorTelefone(
+    telefone,
+    new Date(nowMs).toISOString()
+  );
+  finalReply = enforceDatabaseTruthOnReply({
+    reply: finalReply,
+    userText,
+    agendamentosReais: agendamentosReaisAgora,
+    bookingCommittedId: toolCtx.bookingCommittedId,
+    lastBlockedGuidanceReply: toolCtx.lastBlockedGuidanceReply,
+    clienteNome: toolCtx.clienteNome,
+    telefone,
+  });
 
   if (config.usar_emoji === "nao") {
     finalReply = stripEmojis(finalReply);

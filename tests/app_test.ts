@@ -1728,4 +1728,278 @@ Deno.test("9 e 10. Fluxo completo: escolhe hora livre -> resumo -> confirma com 
   );
 });
 
+Deno.test("11. Banco agendamentos vazio (mesmo com histórico contaminado) + pergunta 'que data você tem marcada pra mim?': responde que não há agendamento", async () => {
+  const repo = new InMemoryRepository();
+  const env = createTestEnv();
+
+  // Contamina o histórico de conversas_whatsapp com menção antiga de Alongamento 15/12 às 14:00,
+  // mas a tabela `agendamentos` está COMPLETAMENTE VAZIA.
+  await repo.updateClienteNomeConversa("5511999990000", "Renato Luís");
+  await repo.appendMensagemConversa("5511999990000", {
+    role: "assistant",
+    text: "Prontinho, Renato Luís! Alongamento marcado para terça, 15/12 às 14:00 (R$ 170,00) ✨ Te mando um lembrete um dia antes.",
+    ts: new Date(FIXED_NOW_MS).toISOString(),
+  });
+
+  // Simula o modelo ignorando a ferramenta e alucinando a resposta a partir do histórico contaminado
+  const res = await processIncomingWhatsAppTurn({
+    env,
+    repo,
+    telefone: "5511999990000",
+    clienteNome: "",
+    userText: "que data você tem marcada pra mim?",
+    nowMs: FIXED_NOW_MS,
+    fetchImpl: async () =>
+      new Response(
+        JSON.stringify({
+          candidates: [{
+            content: {
+              role: "model",
+              parts: [{
+                text: "Renato Luís, você tem o Alongamento (R$ 170,00, 2h30) marcado para terça-feira, 15/12, às 14:00.",
+              }],
+            },
+          }],
+        }),
+        { status: 200 }
+      ),
+  });
+
+  assertEquals(
+    res.replyText,
+    "Você não tem nenhum agendamento marcado comigo. Quer marcar um horário?"
+  );
+  assert(!res.replyText?.includes("15/12"));
+  assert(!res.replyText?.includes("14:00"));
+  assert(!res.replyText?.includes("Alongamento"));
+});
+
+Deno.test("12. Agendamento de 15/12 14:00 apagado/cancelado do banco + cliente pergunta de novo: responde sem agendamento", async () => {
+  const repo = new InMemoryRepository();
+  const env = createTestEnv();
+
+  await repo.updateClienteNomeConversa("5514976043306", "Renato Luís");
+  const criado = await repo.createAgendamento({
+    cliente_nome: "Renato Luís",
+    cliente_telefone: "5514976043306",
+    servico_id: 1,
+    inicio: saoPauloLocalToIso("2026-12-15", "14:00"),
+    fim: saoPauloLocalToIso("2026-12-15", "16:30"),
+    origem: "whatsapp",
+  });
+  await repo.appendMensagemConversa("5514976043306", {
+    role: "assistant",
+    text: "Prontinho, Renato Luís! Alongamento marcado para terça, 15/12 às 14:00 (R$ 170,00).",
+    ts: new Date(FIXED_NOW_MS).toISOString(),
+  });
+
+  // Remove/cancela o agendamento do banco
+  await repo.updateAgendamento(criado.id, { status: "cancelado" });
+
+  // Mesmo se o modelo tentar repetir o dado antigo do histórico, a trava consulta o banco real e corrige
+  const res = await processIncomingWhatsAppTurn({
+    env,
+    repo,
+    telefone: "5514976043306",
+    clienteNome: "",
+    userText: "tenho algum agendamento?",
+    nowMs: FIXED_NOW_MS,
+    fetchImpl: async () =>
+      new Response(
+        JSON.stringify({
+          candidates: [{
+            content: {
+              role: "model",
+              parts: [{ text: "Você tem Alongamento marcado para terça, 15/12 às 14:00." }],
+            },
+          }],
+        }),
+        { status: 200 }
+      ),
+  });
+
+  assertEquals(
+    res.replyText,
+    "Você não tem nenhum agendamento marcado comigo. Quer marcar um horário?"
+  );
+  assert(!res.replyText?.includes("15/12"));
+});
+
+Deno.test("13. Agendamento real no banco para telefone X + pergunta feita pelo telefone Y (Teste Rápido): responde que Y não tem agendamento", async () => {
+  const repo = new InMemoryRepository();
+  const env = createTestEnv();
+
+  // Agendamento real para telefone X (5514976043306)
+  await repo.createAgendamento({
+    cliente_nome: "Renato Luís",
+    cliente_telefone: "5514976043306",
+    servico_id: 1,
+    inicio: saoPauloLocalToIso("2026-12-15", "14:00"),
+    fim: saoPauloLocalToIso("2026-12-15", "16:30"),
+    origem: "whatsapp",
+  });
+
+  let promptRecebidoY = "";
+  const simRes = await handleApiRequest(
+    new Request("https://espaco-romero.pages.dev/api/admin/simular-whatsapp", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Admin-Password": env.ADMIN_PASSWORD!,
+      },
+      body: JSON.stringify({
+        telefone: "5511999990000", // Telefone Y (Teste Rápido)
+        mensagem: "que data você tem marcada pra mim?",
+      }),
+    }),
+    {
+      env,
+      repo,
+      nowMs: () => FIXED_NOW_MS,
+      fetchImpl: async (_input, init) => {
+        const reqBody = JSON.parse(String(init?.body ?? "{}"));
+        promptRecebidoY = reqBody.systemInstruction.parts[0].text;
+        return new Response(
+          JSON.stringify({
+            candidates: [{
+              content: {
+                role: "model",
+                parts: [{
+                  text: "Você não tem nenhum agendamento marcado comigo. Quer marcar um horário?",
+                }],
+              },
+            }],
+          }),
+          { status: 200 }
+        );
+      },
+    }
+  );
+
+  assertEquals(simRes.status, 200);
+  const jsonY = await simRes.json();
+  assert(
+    promptRecebidoY.includes("NENHUM agendamento ativo"),
+    "Telefone Y não pode herdar agendamentos do telefone X"
+  );
+  assert(!promptRecebidoY.includes("15/12/2026 das 14:00"));
+  assertEquals(
+    jsonY.replyText,
+    "Você não tem nenhum agendamento marcado comigo. Quer marcar um horário?"
+  );
+});
+
+Deno.test("14. Agendamento real no banco para telefone X + pergunta feita pelo telefone X: lista corretamente serviço, data e hora do banco", async () => {
+  const repo = new InMemoryRepository();
+  const env = createTestEnv();
+
+  await repo.updateClienteNomeConversa("5514976043306", "Renato Luís");
+  await repo.createAgendamento({
+    cliente_nome: "Renato Luís",
+    cliente_telefone: "5514976043306",
+    servico_id: 1, // Alongamento
+    inicio: saoPauloLocalToIso("2026-12-15", "14:00"),
+    fim: saoPauloLocalToIso("2026-12-15", "16:30"),
+    origem: "whatsapp",
+  });
+
+  const toolCalls: string[] = [];
+  const res = await processIncomingWhatsAppTurn({
+    env,
+    repo,
+    telefone: "5514976043306",
+    clienteNome: "",
+    userText: "que data você tem marcada pra mim?",
+    nowMs: FIXED_NOW_MS,
+    fetchImpl: async (_input, init) => {
+      const reqBody = JSON.parse(String(init?.body ?? "{}"));
+      const last = reqBody.contents[reqBody.contents.length - 1];
+      const fnResp = last.parts?.find(
+        (p: Record<string, unknown>) => p.functionResponse
+      )?.functionResponse?.response;
+
+      if (!fnResp) {
+        toolCalls.push("consultar_meus_agendamentos");
+        return new Response(
+          JSON.stringify({
+            candidates: [{
+              content: {
+                role: "model",
+                parts: [{
+                  functionCall: { name: "consultar_meus_agendamentos", args: {} },
+                }],
+              },
+            }],
+          }),
+          { status: 200 }
+        );
+      }
+
+      const ag = (fnResp.agendamentos as Array<Record<string, string>>)[0];
+      return new Response(
+        JSON.stringify({
+          candidates: [{
+            content: {
+              role: "model",
+              parts: [{
+                text: `Renato Luís, você tem ${ag.servico_nome} marcado para ${ag.dia_semana}, ${ag.data_curta_br} às ${ag.horario}.`,
+              }],
+            },
+          }],
+        }),
+        { status: 200 }
+      );
+    },
+  });
+
+  assertEquals(toolCalls, ["consultar_meus_agendamentos"]);
+  assert(res.replyText?.includes("Alongamento"));
+  assert(res.replyText?.includes("15/12"));
+  assert(res.replyText?.includes("14:00"));
+});
+
+Deno.test("15. Modelo tenta responder 'Prontinho, marcado!' apenas no texto SEM gravar em agendamentos: trava bloqueia confirmação falsa", async () => {
+  const repo = new InMemoryRepository();
+  const env = createTestEnv();
+  const nowQuintaMs = saoPauloLocalToMs("2026-12-10", "22:30");
+  await repo.updateClienteNomeConversa("5511999990000", "Renato Luís");
+
+  // Modelo pula a ferramenta `criar_agendamento` e tenta alucinar confirmação direto em texto
+  const res = await processIncomingWhatsAppTurn({
+    env,
+    repo,
+    telefone: "5511999990000",
+    clienteNome: "",
+    userText: "queria fazer manicure na mão amanhã",
+    nowMs: nowQuintaMs,
+    fetchImpl: async () =>
+      new Response(
+        JSON.stringify({
+          candidates: [{
+            content: {
+              role: "model",
+              parts: [{
+                text: "Prontinho, Renato Luís! Manicure mão simples marcado para sexta, 11/12 às 10:00 (R$ 35,00) ✨ Te mando um lembrete um dia antes.",
+              }],
+            },
+          }],
+        }),
+        { status: 200 }
+      ),
+  });
+
+  assert(
+    !res.replyText?.toLowerCase().includes("prontinho"),
+    "Não pode responder 'Prontinho' sem gravação real no banco"
+  );
+  assert(
+    !res.replyText?.toLowerCase().includes("marcado para"),
+    "Não pode responder 'marcado para' sem gravação real no banco"
+  );
+  assertEquals(
+    (await repo.listAgendamentosAtivosPorTelefone("5511999990000", new Date(nowQuintaMs).toISOString())).length,
+    0
+  );
+});
+
 
