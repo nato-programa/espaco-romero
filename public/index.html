@@ -52,7 +52,20 @@
       <section id="step-client" class="card hidden">
         <div class="section-step">
           <span class="step-number">3</span>
-          <h2 class="section-title">Seus dados para confirmar</h2>
+          <h2 class="section-title">Revise sua visita e confirme</h2>
+        </div>
+
+        <div id="extra-procedures-box" class="extra-proc-box">
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;">
+            <span style="font-size: 0.9rem; font-weight: 600;">
+              Adicionar outro procedimento nessa mesma visita?
+            </span>
+            <button type="button" id="btn-add-extra-proc" class="btn btn-outline btn-sm">
+              + Adicionar procedimento
+            </button>
+          </div>
+          <div id="extra-proc-selected"></div>
+          <div id="extra-proc-picker" class="hidden" style="margin-top: 10px;"></div>
         </div>
 
         <div id="booking-summary" class="summary-box"></div>

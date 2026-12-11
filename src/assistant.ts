@@ -1,5 +1,6 @@
 import {
   addDaysYMD,
+  buildAndValidateSession,
   buildUpcomingCalendarCheatSheet,
   computeAvailableSlotsForDate,
   findNearestAvailableSlots,
@@ -12,6 +13,7 @@ import {
   normalizePhone,
   phoneMatchVariants,
   saoPauloLocalToMs,
+  SessionSegment,
   toSaoPauloParts,
 } from "./scheduling.ts";
 import {
@@ -93,6 +95,80 @@ function findExistingSameBooking(
   );
 }
 
+function findExistingSameSession(
+  agendamentos: Agendamento[],
+  telefone: string,
+  segments: SessionSegment[]
+): Agendamento[] | undefined {
+  if (segments.length === 0) return undefined;
+  const variants = new Set(phoneMatchVariants(telefone));
+  if (variants.size === 0) return undefined;
+
+  const matched: Agendamento[] = [];
+  for (const seg of segments) {
+    const segStartMs = Date.parse(seg.inicioIso);
+    const found = agendamentos.find(
+      (a) =>
+        a.status === "confirmado" &&
+        a.servico_id === seg.servico.id &&
+        Date.parse(a.inicio) === segStartMs &&
+        variants.has(normalizePhone(a.cliente_telefone))
+    );
+    if (!found) return undefined;
+    matched.push(found);
+  }
+  return matched;
+}
+
+function formatSessionNames(servicos: Servico[]): string {
+  return servicos.map((s) => s.nome).join(" + ");
+}
+
+function formatSessionSegmentsText(segments: SessionSegment[]): string {
+  return segments
+    .map((seg) => `${seg.servico.nome} (${seg.horarioInicio}–${seg.horarioFim})`)
+    .join(" + ");
+}
+
+async function resolveRequestedServices(
+  repo: Repository,
+  args: Record<string, unknown>
+): Promise<
+  | { ok: true; servicos: Servico[]; duracaoTotal: number; precoTotal: number }
+  | { ok: false; erro: string }
+> {
+  const ids: number[] = [];
+  if (Array.isArray(args.servico_ids) && args.servico_ids.length > 0) {
+    for (const raw of args.servico_ids) {
+      const n = Number(raw);
+      if (Number.isInteger(n) && n > 0) ids.push(n);
+    }
+  } else if (args.servico_id !== undefined && args.servico_id !== null) {
+    const n = Number(args.servico_id);
+    if (Number.isInteger(n) && n > 0) ids.push(n);
+  }
+
+  if (ids.length === 0) {
+    return { ok: false, erro: "Informe ao menos um servico_id válido." };
+  }
+
+  const servicos: Servico[] = [];
+  for (const id of ids) {
+    const s = await repo.getServicoById(id);
+    if (!s || !s.ativo) {
+      return { ok: false, erro: `Serviço #${id} não encontrado ou inativo.` };
+    }
+    servicos.push(s);
+  }
+
+  return {
+    ok: true,
+    servicos,
+    duracaoTotal: servicos.reduce((acc, s) => acc + s.duracao_minutos, 0),
+    precoTotal: servicos.reduce((acc, s) => acc + s.preco_centavos, 0),
+  };
+}
+
 function formatFriendlyHour(timeHM: string): string {
   const [hStr, mStr] = timeHM.split(":");
   const h = Number(hStr);
@@ -110,13 +186,20 @@ function formatAlreadyBookedMessage(
 }
 
 function formatNewBookingMessage(
-  servico: Servico,
+  servicos: Servico[],
+  segments: SessionSegment[],
   slot: SlotDisponivel,
   clienteNome: string,
   usarEmoji: Configuracoes["usar_emoji"]
 ): string {
   const emoji = usarEmoji === "sim" ? " ✨" : "";
-  return `Prontinho, ${clienteNome}! ${servico.nome} marcado para ${slot.dia_semana_curto}, ${slot.data_curta_br} às ${slot.horario} (${formatCurrencyBRL(servico.preco_centavos)})${emoji} Te mando um lembrete um dia antes.`;
+  if (servicos.length <= 1) {
+    const servico = servicos[0];
+    return `Prontinho, ${clienteNome}! ${servico.nome} marcado para ${slot.dia_semana_curto}, ${slot.data_curta_br} às ${slot.horario} (${formatCurrencyBRL(servico.preco_centavos)})${emoji} Te mando um lembrete um dia antes.`;
+  }
+  const precoTotal = servicos.reduce((acc, s) => acc + s.preco_centavos, 0);
+  const horaFim = segments[segments.length - 1]?.horarioFim ?? slot.horario_fim;
+  return `Prontinho, ${clienteNome}! Sessão marcada para ${slot.dia_semana_curto}, ${slot.data_curta_br} das ${slot.horario} às ${horaFim}: ${formatSessionSegmentsText(segments)} (Total: ${formatCurrencyBRL(precoTotal)})${emoji} Te mando um lembrete um dia antes.`;
 }
 
 function pickRepresentativeFreeSlots(
@@ -553,7 +636,10 @@ REGRAS DURAS INVIOLÁVEIS:
 9. Se o horário pedido estiver ocupado por OUTRA pessoa, ofereça SEMPRE os 2 horários livres mais próximos retornados pela ferramenta.
 10. Ao confirmar um agendamento criado com \`criar_agendamento\`, informe sempre: nome da cliente, serviço, data/dia, horário e preço, e avise que enviará um lembrete um dia antes.
 11. Para remarcar ou cancelar, consulte primeiro \`consultar_meus_agendamentos\` e depois use \`remarcar_agendamento\` ou \`cancelar_agendamento\`.
-12. Se você não souber responder algo (ex: dúvidas técnicas fora do catálogo, valores especiais, reclamações, envio de áudio/imagem que não dá para ver) OU se a cliente pedir para falar com a dona/atendente humana, chame \`transferir_para_humana\` e responda: "Vou chamar a dona pra te ajudar nisso, tá?"`;
+12. Se você não souber responder algo (ex: dúvidas técnicas fora do catálogo, valores especiais, reclamações, envio de áudio/imagem que não dá para ver) OU se a cliente pedir para falar com a dona/atendente humana, chame \`transferir_para_humana\` e responda: "Vou chamar a dona pra te ajudar nisso, tá?"
+13. SESSÃO COM MAIS DE UM PROCEDIMENTO NA MESMA VISITA:
+   - Se a cliente pedir 2 ou mais procedimentos na mesma visita (ex: "manicure mão e pé terça 10h"), informe TODOS os IDs na ordem em \`servico_ids\` ao chamar \`consultar_disponibilidade\` e \`criar_agendamento\`.
+   - Os procedimentos são encadeados sem intervalo. Mostre o resumo completo da sessão (cada procedimento com seu horário, duração total e valor total) e peça confirmação explícita antes de chamar \`criar_agendamento\`.`;
 }
 
 const GEMINI_TOOLS_DECLARATION = [
@@ -571,13 +657,19 @@ const GEMINI_TOOLS_DECLARATION = [
       {
         name: "consultar_disponibilidade",
         description:
-          "Consulta os horários livres na agenda para um serviço em uma data YYYY-MM-DD. Se horario_desejado (HH:MM) for informado e estiver ocupado, retorna também os 2 horários livres mais próximos.",
+          "Consulta os horários livres na agenda para um serviço (servico_id) ou sessão com vários procedimentos consecutivos (servico_ids) em uma data YYYY-MM-DD. Se horario_desejado (HH:MM) for informado e estiver ocupado, retorna também os 2 horários livres mais próximos.",
         parameters: {
           type: "OBJECT",
           properties: {
             servico_id: {
               type: "INTEGER",
-              description: "ID do serviço no catalogo_servicos.",
+              description: "ID do serviço no catalogo_servicos (para 1 procedimento).",
+            },
+            servico_ids: {
+              type: "ARRAY",
+              items: { type: "INTEGER" },
+              description:
+                "Opcional. Lista de IDs de serviços em sequência na mesma visita (sessão com 2+ procedimentos).",
             },
             data: {
               type: "STRING",
@@ -588,7 +680,7 @@ const GEMINI_TOOLS_DECLARATION = [
               description: "Opcional. Horário específico desejado pela cliente no formato HH:MM.",
             },
           },
-          required: ["servico_id", "data"],
+          required: ["data"],
         },
       },
       {
@@ -603,13 +695,19 @@ const GEMINI_TOOLS_DECLARATION = [
       {
         name: "criar_agendamento",
         description:
-          "Cria um agendamento confirmado na agenda somente após ter serviço, data exata confirmada, horário livre e o nome real da cliente.",
+          "Cria um agendamento (ou sessão com 2+ procedimentos consecutivos usando servico_ids) confirmado na agenda somente após ter serviço(s), data exata confirmada, horário livre, resumo confirmado e o nome real da cliente.",
         parameters: {
           type: "OBJECT",
           properties: {
             servico_id: {
               type: "INTEGER",
-              description: "ID do serviço escolhido.",
+              description: "ID do serviço escolhido (para 1 procedimento).",
+            },
+            servico_ids: {
+              type: "ARRAY",
+              items: { type: "INTEGER" },
+              description:
+                "Opcional. Lista de IDs de serviços para criar como sessão consecutiva na mesma visita.",
             },
             data: {
               type: "STRING",
@@ -625,7 +723,7 @@ const GEMINI_TOOLS_DECLARATION = [
                 "Nome real informado pela cliente (ou nome já cadastrado na conversa). Nunca invente nem use 'Cliente'.",
             },
           },
-          required: ["servico_id", "data", "horario"],
+          required: ["data", "horario"],
         },
       },
       {
@@ -749,21 +847,23 @@ async function executeAssistantTool(
   }
 
   if (name === "consultar_disponibilidade") {
-    const servicoId = Number(args.servico_id);
+    const resolved = await resolveRequestedServices(repo, args);
+    if (!resolved.ok) {
+      return { erro: resolved.erro };
+    }
+    const { servicos, duracaoTotal, precoTotal } = resolved;
+    const servicoPrincipal = servicos[0];
+    const nomeCombinado = formatSessionNames(servicos);
+
     const data = String(args.data ?? "").trim();
     const horarioDesejado = args.horario_desejado
       ? String(args.horario_desejado).trim()
       : undefined;
 
-    const servico = await repo.getServicoById(servicoId);
-    if (!servico || !servico.ativo) {
-      return { erro: "Serviço não encontrado ou inativo." };
-    }
-
     const { agendamentos, bloqueios } = await fetchAgendaWindow(repo, data, 15);
     const slotsDia = computeAvailableSlotsForDate({
       dateStr: data,
-      duracaoMinutos: servico.duracao_minutos,
+      duracaoMinutos: duracaoTotal,
       config,
       agendamentos,
       bloqueios,
@@ -778,28 +878,37 @@ async function executeAssistantTool(
     );
 
     if (horarioDesejado) {
-      const mesmoAgendamento = findExistingSameBooking(
-        agendamentos,
-        telefone,
-        servico.id,
-        data,
-        horarioDesejado
-      );
+      const sessionEval =
+        isValidDateYMD(data) && isValidTimeHM(horarioDesejado)
+          ? buildAndValidateSession({
+              dateStr: data,
+              startTimeStr: horarioDesejado,
+              servicos,
+              config,
+              agendamentos,
+              bloqueios,
+              nowMs,
+            })
+          : null;
 
-      if (mesmoAgendamento) {
+      const mesmaSessao = sessionEval
+        ? findExistingSameSession(agendamentos, telefone, sessionEval.segments)
+        : undefined;
+
+      if (mesmaSessao && mesmaSessao.length > 0) {
         const msgJaAgendado = formatAlreadyBookedMessage(
-          servico.nome,
-          mesmoAgendamento.inicio,
-          mesmoAgendamento.cliente_nome
+          nomeCombinado,
+          mesmaSessao[0].inicio,
+          mesmaSessao[0].cliente_nome
         );
         return {
           ja_agendado_para_esta_cliente: true,
           horario_desejado_livre: false,
           agendamento_existente: {
-            id: mesmoAgendamento.id,
-            cliente_nome: mesmoAgendamento.cliente_nome,
-            servico: servico.nome,
-            preco: formatCurrencyBRL(servico.preco_centavos),
+            id: mesmaSessao[0].id,
+            cliente_nome: mesmaSessao[0].cliente_nome,
+            servico: nomeCombinado,
+            preco: formatCurrencyBRL(precoTotal),
             data,
             data_br: dataParts.dateBR,
             data_curta_br: dataParts.shortDateBR,
@@ -816,7 +925,7 @@ async function executeAssistantTool(
       const check = isExactSlotAvailable({
         dateStr: data,
         timeStr: horarioDesejado,
-        duracaoMinutos: servico.duracao_minutos,
+        duracaoMinutos: duracaoTotal,
         config,
         agendamentos,
         bloqueios,
@@ -828,7 +937,7 @@ async function executeAssistantTool(
         : findNearestAvailableSlots({
             requestedDate: data,
             requestedTime: horarioDesejado,
-            duracaoMinutos: servico.duracao_minutos,
+            duracaoMinutos: duracaoTotal,
             config,
             agendamentos,
             bloqueios,
@@ -838,11 +947,26 @@ async function executeAssistantTool(
 
       return {
         servico: {
-          id: servico.id,
-          nome: servico.nome,
-          preco: formatCurrencyBRL(servico.preco_centavos),
-          duracao_minutos: servico.duracao_minutos,
+          id: servicoPrincipal.id,
+          nome: nomeCombinado,
+          preco: formatCurrencyBRL(precoTotal),
+          duracao_minutos: duracaoTotal,
+          duracao_formatada: formatDuration(duracaoTotal),
         },
+        sessao:
+          servicos.length > 1 && sessionEval
+            ? {
+                procedimentos: sessionEval.segments.map((seg) => ({
+                  servico_id: seg.servico.id,
+                  nome: seg.servico.nome,
+                  preco: formatCurrencyBRL(seg.servico.preco_centavos),
+                  horario_inicio: seg.horarioInicio,
+                  horario_fim: seg.horarioFim,
+                })),
+                duracao_total: formatDuration(duracaoTotal),
+                preco_total: formatCurrencyBRL(precoTotal),
+              }
+            : undefined,
         data,
         data_br: dataParts.dateBR,
         data_curta_br: dataParts.shortDateBR,
@@ -858,11 +982,11 @@ async function executeAssistantTool(
 
     return {
       servico: {
-        id: servico.id,
-        nome: servico.nome,
-        preco: formatCurrencyBRL(servico.preco_centavos),
-        duracao_minutos: servico.duracao_minutos,
-        duracao_formatada: formatDuration(servico.duracao_minutos),
+        id: servicoPrincipal.id,
+        nome: nomeCombinado,
+        preco: formatCurrencyBRL(precoTotal),
+        duracao_minutos: duracaoTotal,
+        duracao_formatada: formatDuration(duracaoTotal),
       },
       data,
       data_br: dataParts.dateBR,
@@ -932,51 +1056,60 @@ async function executeAssistantTool(
   }
 
   if (name === "criar_agendamento") {
-    const servicoId = Number(args.servico_id);
+    const resolved = await resolveRequestedServices(repo, args);
+    if (!resolved.ok) {
+      return { sucesso: false, erro: resolved.erro };
+    }
+    const { servicos, duracaoTotal, precoTotal } = resolved;
+    const nomeCombinado = formatSessionNames(servicos);
+
     const data = String(args.data ?? "").trim();
     const horario = String(args.horario ?? "").trim();
 
-    const servico = await repo.getServicoById(servicoId);
-    if (!servico || !servico.ativo) {
-      return { sucesso: false, erro: "Serviço não encontrado ou inativo." };
-    }
-
     const { agendamentos, bloqueios } = await fetchAgendaWindow(repo, data, 15);
 
-    // 1. IDEMPOTÊNCIA: verifica primeiro se já existe agendamento ativo para o MESMO telefone + serviço + data e hora
-    const existenteMesmoTelefone = findExistingSameBooking(
-      agendamentos,
-      telefone,
-      servico.id,
-      data,
-      horario
-    );
-    if (existenteMesmoTelefone) {
-      const pIni = toSaoPauloParts(existenteMesmoTelefone.inicio);
-      const pFim = toSaoPauloParts(existenteMesmoTelefone.fim);
+    const sessionEval =
+      isValidDateYMD(data) && isValidTimeHM(horario)
+        ? buildAndValidateSession({
+            dateStr: data,
+            startTimeStr: horario,
+            servicos,
+            config,
+            agendamentos,
+            bloqueios,
+            nowMs,
+          })
+        : null;
+
+    // 1. IDEMPOTÊNCIA: verifica primeiro se já existe agendamento/sessão ativo para o MESMO telefone + serviço(s) + data e hora
+    const existenteMesmoTelefone = sessionEval
+      ? findExistingSameSession(agendamentos, telefone, sessionEval.segments)
+      : undefined;
+    if (existenteMesmoTelefone && existenteMesmoTelefone.length > 0) {
+      const primeiro = existenteMesmoTelefone[0];
+      const ultimo = existenteMesmoTelefone[existenteMesmoTelefone.length - 1];
+      const pIni = toSaoPauloParts(primeiro.inicio);
+      const pFim = toSaoPauloParts(ultimo.fim);
       const msgIdempotente = formatAlreadyBookedMessage(
-        servico.nome,
-        existenteMesmoTelefone.inicio,
-        existenteMesmoTelefone.cliente_nome
+        nomeCombinado,
+        primeiro.inicio,
+        primeiro.cliente_nome
       );
-      ctx.bookingCommittedId = existenteMesmoTelefone.id;
+      ctx.bookingCommittedId = primeiro.id;
       ctx.confirmedActionReply = msgIdempotente;
-      if (sanitizeRealClientName(existenteMesmoTelefone.cliente_nome)) {
-        await repo.updateClienteNomeConversa(
-          telefone,
-          existenteMesmoTelefone.cliente_nome
-        );
-        ctx.clienteNome = existenteMesmoTelefone.cliente_nome;
+      if (sanitizeRealClientName(primeiro.cliente_nome)) {
+        await repo.updateClienteNomeConversa(telefone, primeiro.cliente_nome);
+        ctx.clienteNome = primeiro.cliente_nome;
       }
       return {
         sucesso: true,
         ja_estava_agendado: true,
         agendamento: {
-          id: existenteMesmoTelefone.id,
-          cliente_nome: existenteMesmoTelefone.cliente_nome,
-          servico: servico.nome,
-          preco: formatCurrencyBRL(servico.preco_centavos),
-          duracao_minutos: servico.duracao_minutos,
+          id: primeiro.id,
+          cliente_nome: primeiro.cliente_nome,
+          servico: nomeCombinado,
+          preco: formatCurrencyBRL(precoTotal),
+          duracao_minutos: duracaoTotal,
           data: pIni.date,
           data_br: pIni.dateBR,
           data_curta_br: pIni.shortDateBR,
@@ -1008,7 +1141,7 @@ async function executeAssistantTool(
       const slotsDia = isValidDateYMD(data)
         ? computeAvailableSlotsForDate({
             dateStr: data,
-            duracaoMinutos: servico.duracao_minutos,
+            duracaoMinutos: duracaoTotal,
             config,
             agendamentos,
             bloqueios,
@@ -1033,16 +1166,16 @@ async function executeAssistantTool(
           : "Não há horários livres nesse dia. Quer ver outro dia?";
 
       const respostaSugerida = dataParts
-        ? `${dataParts.weekdayShort.charAt(0).toUpperCase()}${dataParts.weekdayShort.slice(1)}, ${dataParts.shortDateBR}, para ${servico.nome} (${formatCurrencyBRL(servico.preco_centavos)}, ${formatDuration(servico.duracao_minutos)}). ${listaTexto}`
+        ? `${dataParts.weekdayShort.charAt(0).toUpperCase()}${dataParts.weekdayShort.slice(1)}, ${dataParts.shortDateBR}, para ${nomeCombinado} (${formatCurrencyBRL(precoTotal)}, ${formatDuration(duracaoTotal)}). ${listaTexto}`
         : listaTexto;
       ctx.lastBlockedGuidanceReply = respostaSugerida;
 
       return {
         sucesso: false,
         requer_horario_cliente: true,
-        servico: servico.nome,
-        preco: formatCurrencyBRL(servico.preco_centavos),
-        duracao: formatDuration(servico.duracao_minutos),
+        servico: nomeCombinado,
+        preco: formatCurrencyBRL(precoTotal),
+        duracao: formatDuration(duracaoTotal),
         data,
         data_br: dataParts?.dateBR ?? data,
         data_curta_br: dataParts?.shortDateBR ?? data,
@@ -1059,7 +1192,7 @@ async function executeAssistantTool(
     const check = isExactSlotAvailable({
       dateStr: data,
       timeStr: horario,
-      duracaoMinutos: servico.duracao_minutos,
+      duracaoMinutos: duracaoTotal,
       config,
       agendamentos,
       bloqueios,
@@ -1074,7 +1207,7 @@ async function executeAssistantTool(
         : findNearestAvailableSlots({
             requestedDate: data,
             requestedTime: horario,
-            duracaoMinutos: servico.duracao_minutos,
+            duracaoMinutos: duracaoTotal,
             config,
             agendamentos,
             bloqueios,
@@ -1095,12 +1228,12 @@ async function executeAssistantTool(
       };
     }
 
-    // 4. Se estiver ocupado por OUTRO telefone / bloqueio / fora de horário, oferece os 2 mais próximos
-    if (!check.available || !check.slot) {
+    // 4. Se estiver ocupado por OUTRO telefone / bloqueio / fora de horário, oferece os 2 mais próximos (sem override no WhatsApp!)
+    if (!check.available || !check.slot || !sessionEval) {
       const proximos2 = findNearestAvailableSlots({
         requestedDate: data,
         requestedTime: horario,
-        duracaoMinutos: servico.duracao_minutos,
+        duracaoMinutos: duracaoTotal,
         config,
         agendamentos,
         bloqueios,
@@ -1133,30 +1266,37 @@ async function executeAssistantTool(
       nomeFinal = nomeSalvo;
     }
 
+    const descricaoResumoServico =
+      servicos.length > 1
+        ? `${formatSessionSegmentsText(sessionEval.segments)} (duração total ${formatDuration(duracaoTotal)}, total ${formatCurrencyBRL(precoTotal)})`
+        : `${nomeCombinado} (${formatCurrencyBRL(precoTotal)})`;
+
     if (!nomeFinal) {
-      const perguntaNome = `Tenho livre ${check.slot.dia_semana_curto}, ${check.slot.data_curta_br} às ${check.slot.horario} para ${servico.nome} (${formatCurrencyBRL(servico.preco_centavos)}). Pra eu confirmar seu horário, qual é o seu nome?`;
+      const perguntaNome = `Tenho livre ${check.slot.dia_semana_curto}, ${check.slot.data_curta_br} às ${check.slot.horario} para ${descricaoResumoServico}. Pra eu confirmar seu horário, qual é o seu nome?`;
       ctx.lastBlockedGuidanceReply = perguntaNome;
       return {
         sucesso: false,
         requer_nome_cliente: true,
         horario_disponivel: true,
-        servico: servico.nome,
-        preco: formatCurrencyBRL(servico.preco_centavos),
+        servico: nomeCombinado,
+        preco: formatCurrencyBRL(precoTotal),
+        duracao: formatDuration(duracaoTotal),
         data: check.slot.data,
         data_br: check.slot.data_br,
         data_curta_br: check.slot.data_curta_br,
         dia_semana: check.slot.dia_semana,
         dia_semana_curto: check.slot.dia_semana_curto,
         horario: check.slot.horario,
+        horario_fim: check.slot.horario_fim,
         pergunta_sugerida: perguntaNome,
         instrucao:
-          "O horário está livre, mas o nome da cliente ainda não é conhecido. NÃO grave nem confirme o agendamento ainda: mostre o resumo (serviço, data, hora e preço) e pergunte o nome dela (ex: 'Pra eu confirmar seu horário, qual é o seu nome?').",
+          "O horário está livre, mas o nome da cliente ainda não é conhecido. NÃO grave nem confirme o agendamento ainda: mostre o resumo (serviço(s), data, hora e preço total) e pergunte o nome dela (ex: 'Pra eu confirmar seu horário, qual é o seu nome?').",
       };
     }
 
     // 6. REGRA DURA: exigir confirmação explícita da cliente após ver o resumo (serviço + data + hora + preço)
     if (!hasExplicitBookingConfirmation(check.slot, activeHistory, userText)) {
-      const perguntaResumo = `Resumo: ${servico.nome} para ${check.slot.dia_semana_curto}, ${check.slot.data_curta_br} às ${check.slot.horario} (${formatCurrencyBRL(servico.preco_centavos)}), no nome de ${nomeFinal}. Posso confirmar?`;
+      const perguntaResumo = `Resumo: ${descricaoResumoServico} para ${check.slot.dia_semana_curto}, ${check.slot.data_curta_br} às ${check.slot.horario}, no nome de ${nomeFinal}. Posso confirmar?`;
       ctx.lastBlockedGuidanceReply = perguntaResumo;
       return {
         sucesso: false,
@@ -1164,9 +1304,9 @@ async function executeAssistantTool(
         horario_disponivel: true,
         resumo: {
           cliente_nome: nomeFinal,
-          servico: servico.nome,
-          preco: formatCurrencyBRL(servico.preco_centavos),
-          duracao: formatDuration(servico.duracao_minutos),
+          servico: nomeCombinado,
+          preco: formatCurrencyBRL(precoTotal),
+          duracao: formatDuration(duracaoTotal),
           data: check.slot.data,
           data_br: check.slot.data_br,
           data_curta_br: check.slot.data_curta_br,
@@ -1174,32 +1314,50 @@ async function executeAssistantTool(
           dia_semana_curto: check.slot.dia_semana_curto,
           horario: check.slot.horario,
           horario_fim: check.slot.horario_fim,
+          procedimentos:
+            servicos.length > 1
+              ? sessionEval.segments.map((seg) => ({
+                  nome: seg.servico.nome,
+                  horario_inicio: seg.horarioInicio,
+                  horario_fim: seg.horarioFim,
+                  preco: formatCurrencyBRL(seg.servico.preco_centavos),
+                }))
+              : undefined,
         },
         pergunta_sugerida: perguntaResumo,
         instrucao:
-          "REGRA DURA: A cliente ainda não confirmou explicitamente após ver o resumo. NÃO grave nem diga 'Prontinho, marcado!'. Mostre o resumo (serviço, data, hora, preço e nome) e pergunte se ela confirma.",
+          "REGRA DURA: A cliente ainda não confirmou explicitamente após ver o resumo. NÃO grave nem diga 'Prontinho, marcado!'. Mostre o resumo completo (serviço(s), data, hora, preço total e nome) e pergunte se ela confirma.",
       };
     }
 
+    const criados: Agendamento[] = [];
+    const sessaoId = servicos.length > 1 ? crypto.randomUUID() : null;
+
     try {
-      // Salva o nome em conversas_whatsapp.cliente_nome e grava o agendamento em agendamentos.cliente_nome
+      // Salva o nome em conversas_whatsapp.cliente_nome e grava o(s) agendamento(s) em agendamentos
       await repo.updateClienteNomeConversa(telefone, nomeFinal);
       ctx.clienteNome = nomeFinal;
 
-      const criado = await repo.createAgendamento({
-        cliente_nome: nomeFinal,
-        cliente_telefone: telefone,
-        servico_id: servico.id,
-        inicio: check.slot.inicio_iso,
-        fim: check.slot.fim_iso,
-        status: "confirmado",
-        origem: "whatsapp",
-        ia_ativa: true,
-      });
+      for (const seg of sessionEval.segments) {
+        const criado = await repo.createAgendamento({
+          cliente_nome: nomeFinal,
+          cliente_telefone: telefone,
+          servico_id: seg.servico.id,
+          inicio: seg.inicioIso,
+          fim: seg.fimIso,
+          status: "confirmado",
+          origem: "whatsapp",
+          ia_ativa: true,
+          sessao_id: sessaoId,
+          override_bloqueio: false,
+        });
+        criados.push(criado);
+      }
 
-      ctx.bookingCommittedId = criado.id;
+      ctx.bookingCommittedId = criados[0].id;
       ctx.confirmedActionReply = formatNewBookingMessage(
-        servico,
+        servicos,
+        sessionEval.segments,
         check.slot,
         nomeFinal,
         config.usar_emoji
@@ -1207,12 +1365,14 @@ async function executeAssistantTool(
 
       return {
         sucesso: true,
+        sessao_id: sessaoId,
         agendamento: {
-          id: criado.id,
+          id: criados[0].id,
+          ids: criados.map((c) => c.id),
           cliente_nome: nomeFinal,
-          servico: servico.nome,
-          preco: formatCurrencyBRL(servico.preco_centavos),
-          duracao_minutos: servico.duracao_minutos,
+          servico: nomeCombinado,
+          preco: formatCurrencyBRL(precoTotal),
+          duracao_minutos: duracaoTotal,
           data: check.slot.data,
           data_br: check.slot.data_br,
           data_curta_br: check.slot.data_curta_br,
@@ -1220,27 +1380,39 @@ async function executeAssistantTool(
           dia_semana_curto: check.slot.dia_semana_curto,
           horario: check.slot.horario,
           horario_fim: check.slot.horario_fim,
+          procedimentos:
+            servicos.length > 1
+              ? sessionEval.segments.map((seg, i) => ({
+                  id: criados[i].id,
+                  nome: seg.servico.nome,
+                  horario_inicio: seg.horarioInicio,
+                  horario_fim: seg.horarioFim,
+                  preco: formatCurrencyBRL(seg.servico.preco_centavos),
+                }))
+              : undefined,
         },
         mensagem_confirmacao: ctx.confirmedActionReply,
       };
     } catch (err) {
+      // Se falhar no meio de uma sessão multi-procedimento, cancela os itens já criados (sem DELETE)
+      for (const prev of criados) {
+        await repo.updateAgendamento(prev.id, { status: "cancelado" });
+      }
       if (err instanceof SlotConflictError) {
         // Reconsulta em caso de corrida simultânea: se quem gravou foi este mesmo telefone, responde idempotente
         const { agendamentos: agsRecentes } = await fetchAgendaWindow(repo, data, 2);
-        const mesmoAposCorrida = findExistingSameBooking(
+        const mesmoAposCorrida = findExistingSameSession(
           agsRecentes,
           telefone,
-          servico.id,
-          data,
-          horario
+          sessionEval.segments
         );
-        if (mesmoAposCorrida) {
+        if (mesmoAposCorrida && mesmoAposCorrida.length > 0) {
           const msgIdemp = formatAlreadyBookedMessage(
-            servico.nome,
-            mesmoAposCorrida.inicio,
-            mesmoAposCorrida.cliente_nome
+            nomeCombinado,
+            mesmoAposCorrida[0].inicio,
+            mesmoAposCorrida[0].cliente_nome
           );
-          ctx.bookingCommittedId = mesmoAposCorrida.id;
+          ctx.bookingCommittedId = mesmoAposCorrida[0].id;
           ctx.confirmedActionReply = msgIdemp;
           return {
             sucesso: true,
@@ -1252,7 +1424,7 @@ async function executeAssistantTool(
         const proximos2 = findNearestAvailableSlots({
           requestedDate: data,
           requestedTime: horario,
-          duracaoMinutos: servico.duracao_minutos,
+          duracaoMinutos: duracaoTotal,
           config,
           agendamentos,
           bloqueios,

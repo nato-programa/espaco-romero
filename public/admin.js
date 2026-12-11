@@ -3,14 +3,21 @@ const STORAGE_KEY = "espaco_romero_admin_pwd";
 
 const state = {
   password: sessionStorage.getItem(STORAGE_KEY) || "",
+  activeTab: "tab-agenda",
   modo: "dia", // "dia" | "semana"
   dataRef: "",
   configuracoes: null,
   servicos: [],
   agendamentos: [],
+  todosAgendamentos: [],
+  clientes: [],
   bloqueios: [],
   conversasPausadas: [],
   conversas: [],
+  agExtraProcIds: [],
+  editingSerieId: null,
+  fichaClienteAtual: null,
+  recPreviaOk: false,
 };
 
 const elToast = document.getElementById("toast-banner");
@@ -61,7 +68,10 @@ async function apiFetch(path, options = {}) {
     throw new Error(data.erro || "Sessão expirada ou senha inválida.");
   }
   if (!res.ok) {
-    throw new Error(data.erro || `Erro HTTP ${res.status}`);
+    const err = new Error(data.erro || `Erro HTTP ${res.status}`);
+    err.status = res.status;
+    err.data = data;
+    throw err;
   }
   return data;
 }
@@ -118,12 +128,24 @@ document.querySelectorAll(".tab-btn").forEach((btn) => {
     document.querySelectorAll(".tab-panel").forEach((p) => p.classList.add("hidden"));
     btn.classList.add("active");
     const tabId = btn.getAttribute("data-tab");
+    state.activeTab = tabId;
     document.getElementById(tabId).classList.remove("hidden");
 
+    if (tabId === "tab-todos") await loadTodosAgendamentos();
+    if (tabId === "tab-clientes") await loadClientes();
     if (tabId === "tab-bloqueios") await loadAllBloqueios();
     if (tabId === "tab-assistente") await loadConversas();
   });
 });
+
+async function refreshActiveViews() {
+  await refreshAgendaBundle();
+  if (state.activeTab === "tab-todos") await loadTodosAgendamentos();
+  if (state.activeTab === "tab-clientes") await loadClientes();
+  if (state.fichaClienteAtual && !document.getElementById("modal-cliente").classList.contains("hidden")) {
+    await openClienteFicha(state.fichaClienteAtual.id);
+  }
+}
 
 async function refreshAgendaBundle() {
   try {
@@ -144,6 +166,7 @@ async function refreshAgendaBundle() {
     renderAgenda(data);
     renderConfigForms();
     renderAdminServices();
+    populateTodosServiceFilter();
   } catch (err) {
     showToast(err.message, "error");
   }
@@ -375,7 +398,19 @@ function renderAgenda(bundle) {
       container.appendChild(card);
     }
 
+    // Agrupa agendamentos da mesma sessão (sessao_id não nulo) em bloco contínuo
+    const renderedIds = new Set();
     for (const ag of ags) {
+      if (renderedIds.has(ag.id)) continue;
+      if (ag.sessao_id) {
+        const sessionItems = ags.filter((x) => x.sessao_id === ag.sessao_id);
+        if (sessionItems.length > 1) {
+          sessionItems.forEach((x) => renderedIds.add(x.id));
+          container.appendChild(buildSessionGroupCard(sessionItems));
+          continue;
+        }
+      }
+      renderedIds.add(ag.id);
       container.appendChild(buildAppointmentCard(ag));
     }
   }
@@ -386,6 +421,133 @@ function renderAgenda(bundle) {
     empty.textContent = "Nenhum agendamento ou bloqueio neste período.";
     container.appendChild(empty);
   }
+}
+
+function buildSessionGroupCard(items) {
+  const sorted = [...items].sort((a, b) => Date.parse(a.inicio) - Date.parse(b.inicio));
+  const first = sorted[0];
+  const last = sorted[sorted.length - 1];
+  const totalCentavos = sorted.reduce((acc, a) => acc + Number(a.preco_centavos || 0), 0);
+  const anyOverride = sorted.some((a) => a.override_bloqueio);
+
+  const box = document.createElement("div");
+  box.className = "session-group";
+
+  const header = document.createElement("div");
+  header.className = "session-group-header";
+
+  const left = document.createElement("div");
+  const topLine = document.createElement("div");
+  topLine.style.display = "flex";
+  topLine.style.alignItems = "center";
+  topLine.style.gap = "8px";
+  topLine.style.flexWrap = "wrap";
+
+  const timeEl = document.createElement("strong");
+  timeEl.style.fontSize = "1rem";
+  timeEl.textContent = `${first.data_br} • ${first.horario} – ${last.horario_fim}`;
+  topLine.appendChild(timeEl);
+
+  const sessBadge = document.createElement("span");
+  sessBadge.className = "badge badge-sessao";
+  sessBadge.textContent = `Sessão (${sorted.length} procedimentos)`;
+  topLine.appendChild(sessBadge);
+
+  if (anyOverride) {
+    const ovBadge = document.createElement("span");
+    ovBadge.className = "badge badge-override";
+    ovBadge.textContent = "Override bloqueio";
+    topLine.appendChild(ovBadge);
+  }
+
+  const clientLine = document.createElement("div");
+  clientLine.style.fontSize = "0.94rem";
+  clientLine.style.marginTop = "4px";
+  const clientStrong = document.createElement("strong");
+  clientStrong.textContent = `Cliente: ${first.cliente_nome}`;
+  clientLine.appendChild(clientStrong);
+
+  if (first.cliente_telefone && first.cliente_telefone !== "00000000000") {
+    const sep = document.createElement("span");
+    sep.style.color = "var(--text-muted)";
+    sep.textContent = " • ";
+    clientLine.appendChild(sep);
+
+    const wa = document.createElement("a");
+    wa.href = `https://wa.me/${first.cliente_telefone}`;
+    wa.target = "_blank";
+    wa.rel = "noopener";
+    wa.textContent = `WhatsApp (${first.cliente_telefone})`;
+    clientLine.appendChild(wa);
+  }
+
+  left.appendChild(topLine);
+  left.appendChild(clientLine);
+
+  const rightTotal = document.createElement("div");
+  rightTotal.style.fontWeight = "700";
+  rightTotal.style.color = "var(--primary)";
+  rightTotal.textContent = `Total: ${formatBRL(totalCentavos)}`;
+
+  header.appendChild(left);
+  header.appendChild(rightTotal);
+  box.appendChild(header);
+
+  for (const ag of sorted) {
+    const row = document.createElement("div");
+    row.className = "session-proc-row";
+
+    const info = document.createElement("div");
+    const lbl = document.createElement("div");
+    lbl.style.fontWeight = "600";
+    lbl.style.fontSize = "0.9rem";
+    lbl.textContent = `${ag.horario}–${ag.horario_fim} • ${ag.servico_nome || "Serviço"} (${ag.preco_formatado})`;
+    info.appendChild(lbl);
+
+    const st = document.createElement("span");
+    st.className = `badge badge-${ag.status}`;
+    st.textContent =
+      ag.status === "confirmado"
+        ? "Confirmado"
+        : ag.status === "concluido"
+        ? "Concluído"
+        : "Cancelado";
+    info.appendChild(st);
+
+    const actions = document.createElement("div");
+    actions.className = "agenda-actions";
+
+    if (ag.status === "confirmado") {
+      const btnDone = document.createElement("button");
+      btnDone.type = "button";
+      btnDone.className = "btn btn-success btn-sm";
+      btnDone.textContent = "Concluir";
+      btnDone.addEventListener("click", () => patchAppointment(ag.id, { status: "concluido" }));
+      actions.appendChild(btnDone);
+    }
+
+    const btnEdit = document.createElement("button");
+    btnEdit.type = "button";
+    btnEdit.className = "btn btn-outline btn-sm";
+    btnEdit.textContent = "Editar";
+    btnEdit.addEventListener("click", () => openAppointmentModal(ag));
+    actions.appendChild(btnEdit);
+
+    if (ag.status !== "cancelado") {
+      const btnCancel = document.createElement("button");
+      btnCancel.type = "button";
+      btnCancel.className = "btn btn-danger btn-sm";
+      btnCancel.textContent = "Cancelar";
+      btnCancel.addEventListener("click", () => patchAppointment(ag.id, { status: "cancelado" }));
+      actions.appendChild(btnCancel);
+    }
+
+    row.appendChild(info);
+    row.appendChild(actions);
+    box.appendChild(row);
+  }
+
+  return box;
 }
 
 function buildAppointmentCard(ag) {
@@ -419,6 +581,27 @@ function buildAppointmentCard(ag) {
   originBadge.className = `badge badge-${ag.origem}`;
   originBadge.textContent = ag.origem === "whatsapp" ? "WhatsApp" : "Site";
   topLine.appendChild(originBadge);
+
+  if (ag.override_bloqueio) {
+    const ovBadge = document.createElement("span");
+    ovBadge.className = "badge badge-override";
+    ovBadge.textContent = "Override bloqueio";
+    topLine.appendChild(ovBadge);
+  }
+
+  if (ag.serie_id) {
+    const serBadge = document.createElement("span");
+    serBadge.className = "badge badge-recorrente";
+    serBadge.textContent = "Recorrente";
+    topLine.appendChild(serBadge);
+  }
+
+  if (ag.sessao_id) {
+    const sesBadge = document.createElement("span");
+    sesBadge.className = "badge badge-sessao";
+    sesBadge.textContent = "Sessão";
+    topLine.appendChild(sesBadge);
+  }
 
   if (!ag.ia_ativa) {
     const iaBadge = document.createElement("span");
@@ -503,9 +686,38 @@ function buildAppointmentCard(ag) {
     actions.appendChild(btnCancel);
   }
 
+  if (ag.serie_id && ag.status === "confirmado") {
+    const btnCancelSerie = document.createElement("button");
+    btnCancelSerie.type = "button";
+    btnCancelSerie.className = "btn btn-outline btn-sm";
+    btnCancelSerie.textContent = "Cancelar série";
+    btnCancelSerie.addEventListener("click", () => cancelSeriesFuture(ag.serie_id));
+    actions.appendChild(btnCancelSerie);
+  }
+
   card.appendChild(left);
   card.appendChild(actions);
   return card;
+}
+
+async function cancelSeriesFuture(serieId) {
+  if (
+    !window.confirm(
+      "Cancelar todas as ocorrências FUTURAS desta série recorrente? (Atendimentos já realizados ou passados não serão alterados.)"
+    )
+  ) {
+    return;
+  }
+  try {
+    const res = await apiFetch(`/api/admin/series/${serieId}/cancelar-futuros`, {
+      method: "POST",
+    });
+    showToast(`${res.cancelados} ocorrência(s) futura(s) cancelada(s).`);
+    elModalAg.classList.add("hidden");
+    await refreshActiveViews();
+  } catch (err) {
+    showToast(err.message, "error");
+  }
 }
 
 async function patchAppointment(id, patch) {
@@ -515,8 +727,15 @@ async function patchAppointment(id, patch) {
       body: JSON.stringify(patch),
     });
     showToast("Agendamento atualizado.");
-    await refreshAgendaBundle();
+    await refreshActiveViews();
   } catch (err) {
+    if (err.status === 409 && err.data?.requer_confirmacao_override) {
+      const ok = window.confirm(err.data.erro);
+      if (ok) {
+        return patchAppointment(id, { ...patch, override_bloqueio: true });
+      }
+      return;
+    }
     showToast(err.message, "error");
   }
 }
@@ -535,9 +754,100 @@ function populateServiceSelect() {
   }
 }
 
-function openAppointmentModal(ag = null) {
+function addMinutesToTimeHM(timeHM, minutes) {
+  if (!timeHM || !timeHM.includes(":")) return "";
+  const [h, m] = timeHM.split(":").map(Number);
+  const total = h * 60 + m + minutes;
+  const hh = Math.floor(total / 60) % 24;
+  const mm = total % 60;
+  return `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
+}
+
+function renderAdminExtraProcs() {
+  const list = document.getElementById("ag-extra-procs-list");
+  list.innerHTML = "";
+  state.agExtraProcIds.forEach((srvId, idx) => {
+    const row = document.createElement("div");
+    row.className = "extra-proc-item";
+
+    const sel = document.createElement("select");
+    sel.style.flex = "1";
+    for (const s of state.servicos) {
+      const opt = document.createElement("option");
+      opt.value = String(s.id);
+      opt.textContent = `${s.nome} (${formatBRL(s.preco_centavos)} - ${s.duracao_minutos} min)`;
+      if (s.id === srvId) opt.selected = true;
+      sel.appendChild(opt);
+    }
+    sel.addEventListener("change", () => {
+      state.agExtraProcIds[idx] = Number(sel.value);
+      updateAdminSessionPreview();
+    });
+
+    const btnRem = document.createElement("button");
+    btnRem.type = "button";
+    btnRem.className = "btn btn-danger btn-sm";
+    btnRem.textContent = "Remover";
+    btnRem.addEventListener("click", () => {
+      state.agExtraProcIds.splice(idx, 1);
+      renderAdminExtraProcs();
+      updateAdminSessionPreview();
+    });
+
+    row.appendChild(sel);
+    row.appendChild(btnRem);
+    list.appendChild(row);
+  });
+  updateAdminSessionPreview();
+}
+
+function updateAdminSessionPreview() {
+  const preview = document.getElementById("ag-session-preview");
+  if (!preview) return;
+  const primaryId = Number(document.getElementById("ag-servico").value);
+  const ids = [primaryId, ...state.agExtraProcIds].filter((n) => n > 0);
+  const startHM = document.getElementById("ag-horario").value || "14:00";
+
+  let cursor = startHM;
+  let totalCentavos = 0;
+  let totalMin = 0;
+  const parts = [];
+
+  for (const sid of ids) {
+    const srv = state.servicos.find((s) => s.id === sid);
+    if (!srv) continue;
+    const endHM = addMinutesToTimeHM(cursor, srv.duracao_minutos);
+    parts.push(`${srv.nome} (${cursor}–${endHM})`);
+    cursor = endHM;
+    totalCentavos += srv.preco_centavos;
+    totalMin += srv.duracao_minutos;
+  }
+
+  if (ids.length <= 1) {
+    preview.textContent = parts[0]
+      ? `Horário previsto: ${parts[0]} • ${formatBRL(totalCentavos)}`
+      : "";
+  } else {
+    preview.textContent = `Sessão (${totalMin} min): ${parts.join(" + ")} — Total: ${formatBRL(totalCentavos)}`;
+  }
+}
+
+document.getElementById("ag-servico").addEventListener("change", updateAdminSessionPreview);
+document.getElementById("ag-horario").addEventListener("change", updateAdminSessionPreview);
+document.getElementById("btn-ag-add-proc").addEventListener("click", () => {
+  const firstActive = state.servicos.find((s) => s.ativo) || state.servicos[0];
+  if (!firstActive) return;
+  state.agExtraProcIds.push(firstActive.id);
+  renderAdminExtraProcs();
+});
+
+function openAppointmentModal(ag = null, prefill = null) {
   populateServiceSelect();
   const editFields = document.getElementById("ag-edit-only-fields");
+  const extraProcsBox = document.getElementById("ag-extra-procs-container");
+  const serieActions = document.getElementById("ag-serie-actions");
+  state.agExtraProcIds = [];
+  state.editingSerieId = null;
 
   if (ag) {
     document.getElementById("modal-ag-title").textContent = "Editar Agendamento";
@@ -550,20 +860,40 @@ function openAppointmentModal(ag = null) {
     document.getElementById("ag-status").value = ag.status;
     document.getElementById("ag-ia-ativa").value = String(ag.ia_ativa);
     editFields.classList.remove("hidden");
+    extraProcsBox.classList.add("hidden");
+    if (ag.serie_id) {
+      state.editingSerieId = ag.serie_id;
+      serieActions.classList.remove("hidden");
+    } else {
+      serieActions.classList.add("hidden");
+    }
   } else {
     document.getElementById("modal-ag-title").textContent = "Novo Agendamento";
     document.getElementById("ag-id").value = "";
-    document.getElementById("ag-cliente-nome").value = "";
-    document.getElementById("ag-cliente-telefone").value = "";
+    document.getElementById("ag-cliente-nome").value = prefill?.cliente_nome || "";
+    document.getElementById("ag-cliente-telefone").value = prefill?.cliente_telefone || "";
     document.getElementById("ag-data").value = state.dataRef;
     document.getElementById("ag-horario").value = "14:00";
     editFields.classList.add("hidden");
+    serieActions.classList.add("hidden");
+    extraProcsBox.classList.remove("hidden");
+    renderAdminExtraProcs();
   }
 
   elModalAg.classList.remove("hidden");
 }
 
+document.getElementById("btn-ag-cancelar-serie").addEventListener("click", () => {
+  if (state.editingSerieId) {
+    cancelSeriesFuture(state.editingSerieId);
+  }
+});
+
 document.getElementById("btn-new-appointment").addEventListener("click", () => {
+  openAppointmentModal(null);
+});
+
+document.getElementById("btn-todos-new-ag").addEventListener("click", () => {
   openAppointmentModal(null);
 });
 
@@ -571,15 +901,16 @@ document.getElementById("btn-close-ag-modal").addEventListener("click", () => {
   elModalAg.classList.add("hidden");
 });
 
-document.getElementById("form-modal-agendamento").addEventListener("submit", async (e) => {
-  e.preventDefault();
+async function submitAppointmentModal(overrideBloqueio = false) {
   const id = document.getElementById("ag-id").value;
+  const servicoPrincipal = Number(document.getElementById("ag-servico").value);
   const payload = {
     cliente_nome: document.getElementById("ag-cliente-nome").value.trim(),
     cliente_telefone: document.getElementById("ag-cliente-telefone").value.trim(),
-    servico_id: Number(document.getElementById("ag-servico").value),
+    servico_id: servicoPrincipal,
     data: document.getElementById("ag-data").value,
     horario: document.getElementById("ag-horario").value,
+    override_bloqueio: overrideBloqueio,
   };
 
   try {
@@ -592,17 +923,37 @@ document.getElementById("form-modal-agendamento").addEventListener("submit", asy
       });
       showToast("Agendamento editado com sucesso!");
     } else {
-      await apiFetch("/api/admin/agendamentos", {
+      payload.servico_ids = [servicoPrincipal, ...state.agExtraProcIds];
+      const res = await apiFetch("/api/admin/agendamentos", {
         method: "POST",
         body: JSON.stringify(payload),
       });
-      showToast("Agendamento criado!");
+      const qtd = (res.agendamentos || []).length;
+      showToast(
+        qtd > 1
+          ? `Sessão com ${qtd} procedimentos criada!`
+          : res.override_bloqueio
+          ? "Agendamento criado com override de bloqueio!"
+          : "Agendamento criado!"
+      );
     }
     elModalAg.classList.add("hidden");
-    await refreshAgendaBundle();
+    await refreshActiveViews();
   } catch (err) {
+    if (err.status === 409 && err.data?.requer_confirmacao_override && !overrideBloqueio) {
+      const confirmar = window.confirm(err.data.erro);
+      if (confirmar) {
+        return submitAppointmentModal(true);
+      }
+      return;
+    }
     showToast(err.message, "error");
   }
+}
+
+document.getElementById("form-modal-agendamento").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  await submitAppointmentModal(false);
 });
 
 // ABA 2: Bloqueios & Funcionamento
@@ -998,6 +1349,437 @@ async function loadConversas() {
     showToast(err.message, "error");
   }
 }
+
+// ============================================================================
+// ABA: TODOS OS AGENDAMENTOS
+// ============================================================================
+
+function populateTodosServiceFilter() {
+  const sel = document.getElementById("todos-servico");
+  if (!sel) return;
+  const current = sel.value;
+  sel.innerHTML = "";
+  const optAll = document.createElement("option");
+  optAll.value = "";
+  optAll.textContent = "Todos os serviços";
+  sel.appendChild(optAll);
+  for (const s of state.servicos) {
+    const opt = document.createElement("option");
+    opt.value = String(s.id);
+    opt.textContent = s.nome;
+    if (String(s.id) === current) opt.selected = true;
+    sel.appendChild(opt);
+  }
+}
+
+async function loadTodosAgendamentos() {
+  const container = document.getElementById("todos-list");
+  const countEl = document.getElementById("todos-count");
+  if (!container) return;
+
+  try {
+    const params = new URLSearchParams();
+    const di = document.getElementById("todos-data-inicio").value;
+    const df = document.getElementById("todos-data-fim").value;
+    const cli = document.getElementById("todos-cliente").value.trim();
+    const srv = document.getElementById("todos-servico").value;
+    const st = document.getElementById("todos-status").value;
+
+    if (di) params.set("data_inicio", di);
+    if (df) params.set("data_fim", df);
+    if (cli) params.set("cliente", cli);
+    if (srv) params.set("servico_id", srv);
+    if (st) params.set("status", st);
+
+    const data = await apiFetch(`/api/admin/agendamentos?${params.toString()}`);
+    state.todosAgendamentos = data.agendamentos || [];
+    countEl.textContent = `${state.todosAgendamentos.length} agendamento(s) encontrado(s).`;
+
+    container.innerHTML = "";
+    if (state.todosAgendamentos.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "empty-state";
+      empty.textContent = "Nenhum agendamento encontrado para os filtros informados.";
+      container.appendChild(empty);
+      return;
+    }
+
+    for (const ag of state.todosAgendamentos) {
+      const card = buildAppointmentCard(ag);
+      card.classList.add("clickable-card");
+      card.addEventListener("click", (ev) => {
+        if (ev.target.closest("button") || ev.target.closest("a")) return;
+        openAppointmentModal(ag);
+      });
+      container.appendChild(card);
+    }
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+}
+
+document.getElementById("form-filtro-todos").addEventListener("submit", (e) => {
+  e.preventDefault();
+  loadTodosAgendamentos();
+});
+
+document.getElementById("btn-todos-limpar").addEventListener("click", () => {
+  document.getElementById("todos-data-inicio").value = "";
+  document.getElementById("todos-data-fim").value = "";
+  document.getElementById("todos-cliente").value = "";
+  document.getElementById("todos-servico").value = "";
+  document.getElementById("todos-status").value = "todos";
+  loadTodosAgendamentos();
+});
+
+// ============================================================================
+// ABA: CLIENTES & FICHA DO CLIENTE
+// ============================================================================
+
+async function loadClientes(buscaOverride = null) {
+  const container = document.getElementById("clientes-list");
+  const countEl = document.getElementById("clientes-count");
+  if (!container) return;
+
+  try {
+    const busca =
+      buscaOverride !== null
+        ? buscaOverride
+        : document.getElementById("clientes-busca").value.trim();
+    const params = new URLSearchParams();
+    if (busca) params.set("busca", busca);
+
+    const data = await apiFetch(`/api/admin/clientes?${params.toString()}`);
+    state.clientes = data.clientes || [];
+    countEl.textContent = `${state.clientes.length} cliente(s) cadastrado(s).`;
+
+    container.innerHTML = "";
+    if (state.clientes.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "empty-state";
+      empty.textContent = "Nenhum cliente encontrado.";
+      container.appendChild(empty);
+      return;
+    }
+
+    for (const c of state.clientes) {
+      const card = document.createElement("div");
+      card.className = "agenda-item clickable-card";
+
+      const left = document.createElement("div");
+      const title = document.createElement("div");
+      title.style.fontWeight = "700";
+      title.textContent = c.nome;
+      left.appendChild(title);
+
+      const telLine = document.createElement("div");
+      telLine.style.fontSize = "0.86rem";
+      telLine.style.color = "var(--text-muted)";
+      telLine.textContent = `Telefone: ${c.telefone}`;
+      left.appendChild(telLine);
+
+      const metrics = document.createElement("div");
+      metrics.className = "client-metrics";
+
+      const mAtend = document.createElement("span");
+      mAtend.textContent = `Atendimentos: ${c.total_atendimentos}`;
+      const mGasto = document.createElement("span");
+      mGasto.style.fontWeight = "600";
+      mGasto.style.color = "var(--primary)";
+      mGasto.textContent = `Total gasto: ${c.total_gasto_formatado}`;
+      const mUlt = document.createElement("span");
+      mUlt.textContent = `Último: ${c.ultimo_atendimento_br || "—"}`;
+      const mProx = document.createElement("span");
+      mProx.textContent = `Próximo: ${c.proximo_agendamento_br || "—"}`;
+
+      metrics.appendChild(mAtend);
+      metrics.appendChild(mGasto);
+      metrics.appendChild(mUlt);
+      metrics.appendChild(mProx);
+      left.appendChild(metrics);
+
+      const actions = document.createElement("div");
+      actions.className = "agenda-actions";
+      const btnFicha = document.createElement("button");
+      btnFicha.type = "button";
+      btnFicha.className = "btn btn-outline btn-sm";
+      btnFicha.textContent = "Abrir ficha";
+      btnFicha.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        openClienteFicha(c.id);
+      });
+      actions.appendChild(btnFicha);
+
+      card.addEventListener("click", () => openClienteFicha(c.id));
+      card.appendChild(left);
+      card.appendChild(actions);
+      container.appendChild(card);
+    }
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+}
+
+let clientesSearchTimer = null;
+document.getElementById("clientes-busca").addEventListener("input", () => {
+  clearTimeout(clientesSearchTimer);
+  clientesSearchTimer = setTimeout(() => loadClientes(), 250);
+});
+
+const elModalCli = document.getElementById("modal-cliente");
+
+async function openClienteFicha(clienteId) {
+  try {
+    const data = await apiFetch(`/api/admin/clientes/${clienteId}`);
+    const c = data.cliente;
+    state.fichaClienteAtual = c;
+
+    document.getElementById("modal-cli-title").textContent = `Ficha — ${c.nome}`;
+    document.getElementById("cli-edit-id").value = String(c.id);
+    document.getElementById("cli-edit-nome").value = c.nome;
+    document.getElementById("cli-edit-telefone").value = c.telefone;
+
+    const metricsBox = document.getElementById("cli-ficha-metrics");
+    metricsBox.innerHTML = "";
+    const rows = [
+      ["Total de atendimentos", String(c.total_atendimentos)],
+      ["Total gasto (realizados)", c.total_gasto_formatado],
+      ["Último atendimento", c.ultimo_atendimento_br || "Nenhum"],
+      ["Próximo agendamento", c.proximo_agendamento_br || "Nenhum"],
+    ];
+    for (const [k, v] of rows) {
+      const r = document.createElement("div");
+      r.className = "summary-row";
+      const s1 = document.createElement("span");
+      s1.style.color = "var(--text-muted)";
+      s1.textContent = k;
+      const s2 = document.createElement("strong");
+      s2.textContent = v;
+      r.appendChild(s1);
+      r.appendChild(s2);
+      metricsBox.appendChild(r);
+    }
+
+    const histBox = document.getElementById("cli-ficha-historico");
+    histBox.innerHTML = "";
+    const historico = data.historico || [];
+    if (historico.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "empty-state";
+      empty.textContent = "Nenhum agendamento registrado para esta cliente.";
+      histBox.appendChild(empty);
+    } else {
+      for (const ag of historico) {
+        const card = buildAppointmentCard(ag);
+        card.classList.add("clickable-card");
+        card.addEventListener("click", (ev) => {
+          if (ev.target.closest("button") || ev.target.closest("a")) return;
+          openAppointmentModal(ag);
+        });
+        histBox.appendChild(card);
+      }
+    }
+
+    elModalCli.classList.remove("hidden");
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+}
+
+document.getElementById("btn-close-cli-modal").addEventListener("click", () => {
+  elModalCli.classList.add("hidden");
+});
+
+document.getElementById("form-editar-cliente").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const id = Number(document.getElementById("cli-edit-id").value);
+  const nome = document.getElementById("cli-edit-nome").value.trim();
+  const telefone = document.getElementById("cli-edit-telefone").value.trim();
+  try {
+    await apiFetch(`/api/admin/clientes/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ nome, telefone }),
+    });
+    showToast("Dados da cliente atualizados (agendamentos futuros sincronizados).");
+    await openClienteFicha(id);
+    await refreshActiveViews();
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+});
+
+document.getElementById("btn-cli-novo-ag").addEventListener("click", () => {
+  if (!state.fichaClienteAtual) return;
+  elModalCli.classList.add("hidden");
+  openAppointmentModal(null, {
+    cliente_nome: state.fichaClienteAtual.nome,
+    cliente_telefone: state.fichaClienteAtual.telefone,
+  });
+});
+
+document.getElementById("btn-cli-recorrente").addEventListener("click", () => {
+  if (!state.fichaClienteAtual) return;
+  elModalCli.classList.add("hidden");
+  openRecurringModal(state.fichaClienteAtual.id);
+});
+
+// ============================================================================
+// MODAL: AGENDAMENTO RECORRENTE
+// ============================================================================
+
+const elModalRec = document.getElementById("modal-recorrente");
+
+function invalidateRecurringPreview() {
+  state.recPreviaOk = false;
+  document.getElementById("btn-rec-confirmar").disabled = true;
+  document.getElementById("rec-previa-box").classList.add("hidden");
+}
+
+async function openRecurringModal(preselectedClientId = null) {
+  try {
+    const cliRes = await apiFetch("/api/admin/clientes");
+    state.clientes = cliRes.clientes || [];
+
+    const selCli = document.getElementById("rec-cliente");
+    selCli.innerHTML = "";
+    if (state.clientes.length === 0) {
+      const opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = "Nenhum cliente cadastrado ainda";
+      selCli.appendChild(opt);
+    } else {
+      for (const c of state.clientes) {
+        const opt = document.createElement("option");
+        opt.value = String(c.id);
+        opt.textContent = `${c.nome} (${c.telefone})`;
+        if (preselectedClientId && c.id === preselectedClientId) opt.selected = true;
+        selCli.appendChild(opt);
+      }
+    }
+
+    const selSrv = document.getElementById("rec-servico");
+    selSrv.innerHTML = "";
+    for (const s of state.servicos) {
+      if (!s.ativo) continue;
+      const opt = document.createElement("option");
+      opt.value = String(s.id);
+      opt.textContent = `${s.nome} (${formatBRL(s.preco_centavos)} - ${s.duracao_minutos} min)`;
+      selSrv.appendChild(opt);
+    }
+
+    document.getElementById("rec-data-inicio").value = state.dataRef || todaySaoPauloYMD();
+    document.getElementById("rec-override").checked = false;
+    invalidateRecurringPreview();
+    elModalRec.classList.remove("hidden");
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+}
+
+document.getElementById("btn-new-recurring").addEventListener("click", () => openRecurringModal(null));
+document.getElementById("btn-todos-new-recurring").addEventListener("click", () => openRecurringModal(null));
+document.getElementById("btn-clientes-recorrente").addEventListener("click", () => openRecurringModal(null));
+document.getElementById("btn-close-rec-modal").addEventListener("click", () => {
+  elModalRec.classList.add("hidden");
+});
+
+[
+  "rec-cliente",
+  "rec-servico",
+  "rec-dia-semana",
+  "rec-horario",
+  "rec-frequencia",
+  "rec-data-inicio",
+  "rec-num-ocorrencias",
+  "rec-data-fim",
+  "rec-override",
+].forEach((id) => {
+  document.getElementById(id).addEventListener("change", invalidateRecurringPreview);
+});
+
+function buildRecurringPayload() {
+  const numVal = document.getElementById("rec-num-ocorrencias").value;
+  const fimVal = document.getElementById("rec-data-fim").value;
+  return {
+    cliente_id: Number(document.getElementById("rec-cliente").value),
+    servico_id: Number(document.getElementById("rec-servico").value),
+    dia_semana: Number(document.getElementById("rec-dia-semana").value),
+    horario: document.getElementById("rec-horario").value,
+    frequencia: document.getElementById("rec-frequencia").value,
+    data_inicio: document.getElementById("rec-data-inicio").value,
+    num_ocorrencias: fimVal ? undefined : Number(numVal || 4),
+    data_fim: fimVal || undefined,
+    override_bloqueio: document.getElementById("rec-override").checked,
+  };
+}
+
+document.getElementById("btn-rec-previa").addEventListener("click", async () => {
+  try {
+    const payload = buildRecurringPayload();
+    const res = await apiFetch("/api/admin/recorrente/previa", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+
+    const box = document.getElementById("rec-previa-box");
+    const summary = document.getElementById("rec-previa-summary");
+    const list = document.getElementById("rec-previa-list");
+    list.innerHTML = "";
+
+    summary.textContent = `Prévia (${res.servico.nome}): ${res.total_livres} data(s) livre(s) para criar, ${res.total_puladas} pulada(s).`;
+
+    for (const oc of res.ocorrencias || []) {
+      const row = document.createElement("div");
+      row.className = `preview-item ${oc.status}`;
+
+      const left = document.createElement("span");
+      left.textContent = `${oc.dia_semana}, ${oc.data_br} • ${oc.horario}–${oc.horario_fim}`;
+
+      const right = document.createElement("span");
+      right.style.fontWeight = "600";
+      right.textContent =
+        oc.status === "livre"
+          ? oc.usa_override
+            ? "Será criada (override bloqueio)"
+            : "Livre — será criada"
+          : `Pulada: ${oc.motivo_pulada || "ocupada"}`;
+
+      row.appendChild(left);
+      row.appendChild(right);
+      list.appendChild(row);
+    }
+
+    box.classList.remove("hidden");
+    state.recPreviaOk = res.total_livres > 0;
+    document.getElementById("btn-rec-confirmar").disabled = !state.recPreviaOk;
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+});
+
+document.getElementById("form-modal-recorrente").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (!state.recPreviaOk) {
+    showToast("Clique primeiro em 'Ver prévia das datas' antes de confirmar.", "warning");
+    return;
+  }
+  try {
+    const payload = buildRecurringPayload();
+    const res = await apiFetch("/api/admin/recorrente", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    showToast(
+      `Série criada! ${res.total_criados} agendamento(s) gravado(s)${
+        res.total_puladas > 0 ? ` e ${res.total_puladas} data(s) pulada(s).` : "."
+      }`
+    );
+    elModalRec.classList.add("hidden");
+    await refreshActiveViews();
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+});
 
 if (state.password) {
   enterAdmin();

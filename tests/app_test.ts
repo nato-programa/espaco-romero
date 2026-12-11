@@ -235,7 +235,7 @@ Deno.test("API Pública e Painel Admin: agendamento no site, proteção contra c
       method: "PATCH",
       headers: {
         "Content-Type": "application/json",
-        "X-Admin-Password": env.ADMIN_PASSWORD!,
+        "X-Admin-Password": env.ADMIN_PASSWORD!!,
       },
       body: JSON.stringify({ duracao_minutos: 105 }),
     }),
@@ -253,7 +253,7 @@ Deno.test("API Pública e Painel Admin: agendamento no site, proteção contra c
         method: "PATCH",
         headers: {
           "Content-Type": "application/json",
-          "X-Admin-Password": env.ADMIN_PASSWORD!,
+          "X-Admin-Password": env.ADMIN_PASSWORD!!,
         },
         body: JSON.stringify({ horario: "14:30" }),
       }
@@ -698,7 +698,7 @@ Deno.test("Assistente: consulta de preço, horários livres amanhã, remarcar, c
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "X-Admin-Password": env.ADMIN_PASSWORD!,
+          "X-Admin-Password": env.ADMIN_PASSWORD!!,
         },
         body: JSON.stringify({
           telefone: "5511988882222",
@@ -888,7 +888,7 @@ Deno.test("Fallback de modelos: aciona apenas em 503/429 (nunca em 400, 401 ou 4
   // Verifica estatísticas consolidadas retornadas ao painel admin
   const statsRes = await handleApiRequest(
     new Request("https://espaco-romero.pages.dev/api/admin/conversas", {
-      headers: { "X-Admin-Password": env.ADMIN_PASSWORD! },
+      headers: { "X-Admin-Password": env.ADMIN_PASSWORD!! },
     }),
     { env, repo, nowMs: () => FIXED_NOW_MS }
   );
@@ -1102,7 +1102,7 @@ Deno.test("2. Nome informado: o nome é salvo em conversas_whatsapp e no agendam
   // Verifica que o nome aparece no endpoint do painel da administradora (/api/admin/agenda)
   const adminRes = await handleApiRequest(
     new Request("https://espaco-romero.pages.dev/api/admin/agenda?data=2026-12-15&modo=dia", {
-      headers: { "X-Admin-Password": env.ADMIN_PASSWORD! },
+      headers: { "X-Admin-Password": env.ADMIN_PASSWORD!! },
     }),
     { env, repo, nowMs: () => FIXED_NOW_MS }
   );
@@ -1845,7 +1845,7 @@ Deno.test("13. Agendamento real no banco para telefone X + pergunta feita pelo t
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "X-Admin-Password": env.ADMIN_PASSWORD!,
+        "X-Admin-Password": env.ADMIN_PASSWORD!!,
       },
       body: JSON.stringify({
         telefone: "5511999990000", // Telefone Y (Teste Rápido)
@@ -2001,5 +2001,751 @@ Deno.test("15. Modelo tenta responder 'Prontinho, marcado!' apenas no texto SEM 
     0
   );
 });
+
+// ============================================================================
+// NOVOS TESTES: CLIENTES, LISTA DE AGENDAMENTOS, SESSÕES, RECORRENTE E OVERRIDE
+// ============================================================================
+
+Deno.test("16. Migração de clientes: 39 telefones e 41 agendamentos criam 39 clientes sem fundir homônimos nem alterar agendamentos", async () => {
+  const repo = new InMemoryRepository();
+
+  // Simula 39 telefones distintos e 41 agendamentos legados (exatamente como o banco real em 11/12/2026):
+  // - Duas "Ana Julia" com telefones diferentes (NÃO podem ser fundidas)
+  // - 1 telefone com 2 variações de nome ("Beatriz" 2x vs "Bia" 1x -> MODE escolhe "Beatriz")
+  // Total: 39 telefones distintos, 41 agendamentos
+  const snapshotAntes: Array<{
+    cliente_nome: string;
+    cliente_telefone: string;
+    servico_id: number;
+    inicio: string;
+    fim: string;
+  }> = [];
+
+  // Telefone 1 e 2: duas "Ana Julia" diferentes
+  const baseDate = "2026-12-15";
+  const addSeed = (
+    idxDayOffset: number,
+    hora: string,
+    horaFim: string,
+    nome: string,
+    tel: string,
+    servicoId = 7
+  ) => {
+    const dt = `2026-12-${String(15 + Math.floor(idxDayOffset / 3)).padStart(2, "0")}`;
+    const inicio = saoPauloLocalToIso(dt, hora);
+    const fim = saoPauloLocalToIso(dt, horaFim);
+    repo.seedLegacyAgendamentoForMigrationTest({
+      cliente_nome: nome,
+      cliente_telefone: tel,
+      servico_id: servicoId,
+      inicio,
+      fim,
+      origem: "site",
+    });
+    snapshotAntes.push({
+      cliente_nome: nome,
+      cliente_telefone: tel,
+      servico_id: servicoId,
+      inicio,
+      fim,
+    });
+  };
+
+  addSeed(0, "09:00", "10:30", "Ana Julia", "5514991000001", 1);
+  addSeed(1, "10:30", "12:00", "Ana Julia", "5514991000002", 3);
+
+  // Telefone 3: 3 agendamentos com 2 variações de nome ("Beatriz" aparece 2x, "Bia" aparece 1x)
+  addSeed(2, "13:00", "14:30", "Beatriz", "5514991000003", 7);
+  addSeed(3, "09:00", "10:30", "Beatriz", "5514991000003", 6);
+  addSeed(4, "10:30", "12:00", "Bia", "5514991000003", 5);
+
+  // Demais 36 telefones distintos (1 agendamento cada -> total 39 telefones e 2+3+36 = 41 agendamentos)
+  const slotsHora: Array<[string, string]> = [
+    ["09:00", "10:30"],
+    ["10:30", "12:00"],
+    ["13:00", "14:30"],
+  ];
+  for (let i = 4; i <= 39; i++) {
+    const slotIdx = (i + 1) % 3;
+    const [hIni, hFim] = slotsHora[slotIdx];
+    const dayNum = 17 + Math.floor((i - 4) / 3);
+    const ym = dayNum <= 31 ? `2026-12-${String(dayNum).padStart(2, "0")}` : `2027-01-${String(dayNum - 31).padStart(2, "0")}`;
+    const inicio = saoPauloLocalToIso(ym, hIni);
+    const fim = saoPauloLocalToIso(ym, hFim);
+    const tel = `551499100${String(i).padStart(4, "0")}`;
+    const nome = `Cliente ${i}`;
+    repo.seedLegacyAgendamentoForMigrationTest({
+      cliente_nome: nome,
+      cliente_telefone: tel,
+      servico_id: (i % 7) + 1,
+      inicio,
+      fim,
+      origem: "whatsapp",
+    });
+    snapshotAntes.push({
+      cliente_nome: nome,
+      cliente_telefone: tel,
+      servico_id: (i % 7) + 1,
+      inicio,
+      fim,
+    });
+  }
+
+  assertEquals(snapshotAntes.length, 41);
+  assertEquals(baseDate.length, 10);
+
+  // Executa migração idempotente (backfill)
+  const criados = await repo.backfillClientesFromAgendamentos();
+  assertEquals(criados, 39, "Deve criar exatamente 39 clientes para 39 telefones distintos");
+
+  // Rodar novamente não duplica nenhum cliente
+  const criadosSegundaVez = await repo.backfillClientesFromAgendamentos();
+  assertEquals(criadosSegundaVez, 0, "Migração deve ser idempotente e não duplicar telefones");
+
+  const clientes = await repo.listClientesComResumo(new Date(FIXED_NOW_MS).toISOString());
+  assertEquals(clientes.length, 39);
+
+  // Duas "Ana Julia" devem continuar como 2 clientes distintos
+  const anas = clientes.filter((c) => c.nome === "Ana Julia");
+  assertEquals(anas.length, 2, "Duas clientes chamadas Ana Julia com telefones diferentes não podem ser fundidas");
+  assert(anas[0].telefone !== anas[1].telefone);
+
+  // Telefone com variação de nome deve escolher o nome mais frequente ("Beatriz")
+  const beatriz = clientes.find((c) => c.telefone === "5514991000003");
+  assertEquals(beatriz?.nome, "Beatriz");
+
+  // Agendamentos continuam intactos: exatamente 41 linhas com mesma data, hora, serviço e cliente
+  const todosAg = await repo.listAllAgendamentos();
+  assertEquals(todosAg.length, 41, "Tabela agendamentos deve manter exatamente 41 linhas");
+  for (const snap of snapshotAntes) {
+    const match = todosAg.find(
+      (a) =>
+        a.cliente_telefone === snap.cliente_telefone &&
+        a.inicio === snap.inicio &&
+        a.fim === snap.fim &&
+        a.servico_id === snap.servico_id &&
+        a.cliente_nome === snap.cliente_nome
+    );
+    assert(match, `Agendamento intacto não encontrado para ${snap.cliente_nome} em ${snap.inicio}`);
+  }
+});
+
+Deno.test("17. Aba de Clientes: cliente com 2 atendimentos realizados mostra total_atendimentos=2 e total_gasto=soma dos dois serviços", async () => {
+  const repo = new InMemoryRepository();
+  const env = createTestEnv();
+
+  // 2 atendimentos realizados para a mesma cliente:
+  // Alongamento (R$ 170,00 = 17000) + Manicure pé simples (R$ 40,00 = 4000) => total R$ 210,00 (21000)
+  await repo.createAgendamento({
+    cliente_nome: "Camila Souza",
+    cliente_telefone: "5514998887777",
+    servico_id: 1, // Alongamento 17000
+    inicio: saoPauloLocalToIso("2026-12-01", "10:00"),
+    fim: saoPauloLocalToIso("2026-12-01", "12:30"),
+    status: "concluido",
+    origem: "site",
+  });
+  await repo.createAgendamento({
+    cliente_nome: "Camila Souza",
+    cliente_telefone: "5514998887777",
+    servico_id: 6, // Manicure pé simples 4000
+    inicio: saoPauloLocalToIso("2026-12-05", "14:00"),
+    fim: saoPauloLocalToIso("2026-12-05", "15:30"),
+    status: "concluido",
+    origem: "whatsapp",
+  });
+
+  const res = await handleApiRequest(
+    new Request("https://espaco-romero.pages.dev/api/admin/clientes?busca=Camila", {
+      headers: { "X-Admin-Password": env.ADMIN_PASSWORD! },
+    }),
+    { env, repo, nowMs: () => FIXED_NOW_MS }
+  );
+
+  assertEquals(res.status, 200);
+  const data = await res.json();
+  assertEquals(data.clientes.length, 1);
+  assertEquals(data.clientes[0].nome, "Camila Souza");
+  assertEquals(data.clientes[0].total_atendimentos, 2);
+  assertEquals(data.clientes[0].total_gasto_centavos, 21000);
+  assertEquals(data.clientes[0].total_gasto_formatado, "R$ 210,00");
+
+  // Abre a ficha da cliente e verifica histórico completo
+  const fichaRes = await handleApiRequest(
+    new Request(`https://espaco-romero.pages.dev/api/admin/clientes/${data.clientes[0].id}`, {
+      headers: { "X-Admin-Password": env.ADMIN_PASSWORD! },
+    }),
+    { env, repo, nowMs: () => FIXED_NOW_MS }
+  );
+  assertEquals(fichaRes.status, 200);
+  const ficha = await fichaRes.json();
+  assertEquals(ficha.historico.length, 2);
+});
+
+Deno.test("18. Lista de agendamentos: filtro por cliente retorna só daquele telefone e filtro por serviço retorna só aquele serviço", async () => {
+  const repo = new InMemoryRepository();
+  const env = createTestEnv();
+
+  await repo.createAgendamento({
+    cliente_nome: "Fernanda Lima",
+    cliente_telefone: "5514991112222",
+    servico_id: 1, // Alongamento
+    inicio: saoPauloLocalToIso("2026-12-15", "09:00"),
+    fim: saoPauloLocalToIso("2026-12-15", "11:30"),
+    origem: "site",
+  });
+  await repo.createAgendamento({
+    cliente_nome: "Fernanda Lima",
+    cliente_telefone: "5514991112222",
+    servico_id: 7, // Manicure mão simples
+    inicio: saoPauloLocalToIso("2026-12-16", "10:00"),
+    fim: saoPauloLocalToIso("2026-12-16", "11:30"),
+    origem: "whatsapp",
+  });
+  await repo.createAgendamento({
+    cliente_nome: "Juliana Rocha",
+    cliente_telefone: "5514993334444",
+    servico_id: 1, // Alongamento
+    inicio: saoPauloLocalToIso("2026-12-17", "14:00"),
+    fim: saoPauloLocalToIso("2026-12-17", "16:30"),
+    origem: "site",
+  });
+
+  // Filtro por telefone da Fernanda
+  const resCli = await handleApiRequest(
+    new Request("https://espaco-romero.pages.dev/api/admin/agendamentos?cliente=5514991112222", {
+      headers: { "X-Admin-Password": env.ADMIN_PASSWORD! },
+    }),
+    { env, repo, nowMs: () => FIXED_NOW_MS }
+  );
+  assertEquals(resCli.status, 200);
+  const dataCli = await resCli.json();
+  assertEquals(dataCli.agendamentos.length, 2);
+  assert(dataCli.agendamentos.every((a: { cliente_telefone: string }) => a.cliente_telefone === "5514991112222"));
+
+  // Filtro por serviço (servico_id = 1 -> Alongamento)
+  const resSrv = await handleApiRequest(
+    new Request("https://espaco-romero.pages.dev/api/admin/agendamentos?servico_id=1", {
+      headers: { "X-Admin-Password": env.ADMIN_PASSWORD! },
+    }),
+    { env, repo, nowMs: () => FIXED_NOW_MS }
+  );
+  assertEquals(resSrv.status, 200);
+  const dataSrv = await resSrv.json();
+  assertEquals(dataSrv.agendamentos.length, 2);
+  assert(dataSrv.agendamentos.every((a: { servico_id: number }) => a.servico_id === 1));
+});
+
+Deno.test("19. Sessão: manicure mão 10:00 (90 min) + manicure pé (90 min) cria 2 agendamentos (10:00–11:30 e 11:30–13:00), total R$ 75,00", async () => {
+  const repo = new InMemoryRepository();
+  const env = createTestEnv();
+  // Remove almoço fixo para 11:30–13:00 ficar totalmente livre
+  await repo.updateConfiguracoes({ almoco_ativo: false });
+
+  // Verifica que manicure pé (id 6) é oferecida imediatamente às 11:30 após manicure mão (id 7, 10:00–11:30)
+  const proxRes = await handleApiRequest(
+    new Request("https://espaco-romero.pages.dev/api/public/sessao-proximos?data=2026-12-15&inicio=11:30"),
+    { env, repo, nowMs: () => FIXED_NOW_MS }
+  );
+  assertEquals(proxRes.status, 200);
+  const proxData = await proxRes.json();
+  const peOption = proxData.servicos.find((s: { id: number }) => s.id === 6);
+  assert(peOption, "Manicure pé simples deve ser oferecida às 11:30");
+  assertEquals(peOption.horario_inicio, "11:30");
+  assertEquals(peOption.horario_fim, "13:00");
+
+  // Cria sessão pela página pública com servico_ids: [7, 6]
+  const createRes = await handleApiRequest(
+    new Request("https://espaco-romero.pages.dev/api/public/agendamentos", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        servico_ids: [7, 6],
+        data: "2026-12-15",
+        horario: "10:00",
+        cliente_nome: "Patrícia Alves",
+        cliente_telefone: "(14) 99777-1111",
+      }),
+    }),
+    { env, repo, nowMs: () => FIXED_NOW_MS }
+  );
+  assertEquals(createRes.status, 201);
+  const created = await createRes.json();
+  assert(Boolean(created.confirmacao.sessao_id), "Sessão deve ter sessao_id preenchido");
+  assertEquals(created.confirmacao.horario, "10:00");
+  assertEquals(created.confirmacao.horario_fim, "13:00");
+  assertEquals(created.confirmacao.duracao_minutos, 180);
+  assertEquals(created.confirmacao.preco_centavos, 7500);
+  assertEquals(created.confirmacao.preco_formatado, "R$ 75,00");
+  assertEquals(created.confirmacao.itens.length, 2);
+  assertEquals(created.confirmacao.itens[0].horario, "10:00");
+  assertEquals(created.confirmacao.itens[0].horario_fim, "11:30");
+  assertEquals(created.confirmacao.itens[1].horario, "11:30");
+  assertEquals(created.confirmacao.itens[1].horario_fim, "13:00");
+
+  // Verifica no banco: 2 linhas distintas compartilhando o mesmo sessao_id
+  const rows = await repo.listAllAgendamentos({ cliente: "5514997771111" });
+  assertEquals(rows.length, 2);
+  assertEquals(rows[0].sessao_id, rows[1].sessao_id);
+  assert(rows[0].sessao_id !== null);
+});
+
+Deno.test("20. Sessão com conflito: se 11:30 já estiver ocupado, segundo procedimento não é oferecido e sessão é recusada", async () => {
+  const repo = new InMemoryRepository();
+  const env = createTestEnv();
+  await repo.updateConfiguracoes({ almoco_ativo: false });
+
+  // Ocupa 11:30–13:00 com outro agendamento
+  await repo.createAgendamento({
+    cliente_nome: "Outra Cliente",
+    cliente_telefone: "5514996660000",
+    servico_id: 6,
+    inicio: saoPauloLocalToIso("2026-12-15", "11:30"),
+    fim: saoPauloLocalToIso("2026-12-15", "13:00"),
+    origem: "site",
+  });
+
+  // Consulta procedimentos que cabem às 11:30 -> lista vazia!
+  const proxRes = await handleApiRequest(
+    new Request("https://espaco-romero.pages.dev/api/public/sessao-proximos?data=2026-12-15&inicio=11:30"),
+    { env, repo, nowMs: () => FIXED_NOW_MS }
+  );
+  assertEquals(proxRes.status, 200);
+  const proxData = await proxRes.json();
+  assertEquals(proxData.servicos.length, 0, "Nenhum serviço pode ser oferecido às 11:30 quando já está ocupado");
+
+  // Tentativa direta de agendar sessão [7, 6] às 10:00 deve falhar com 409 sem gravar nada
+  const failRes = await handleApiRequest(
+    new Request("https://espaco-romero.pages.dev/api/public/agendamentos", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        servico_ids: [7, 6],
+        data: "2026-12-15",
+        horario: "10:00",
+        cliente_nome: "Patrícia Alves",
+        cliente_telefone: "(14) 99777-2222",
+      }),
+    }),
+    { env, repo, nowMs: () => FIXED_NOW_MS }
+  );
+  assertEquals(failRes.status, 409);
+
+  const agsPatricia = await repo.listAllAgendamentos({ cliente: "5514997772222" });
+  assertEquals(agsPatricia.length, 0, "Não deve gravar agendamento parcial em sessão com conflito");
+});
+
+Deno.test("21. Recorrente semanal: toda sexta às 14:00, 4 ocorrências, cria 4 agendamentos nas 4 sextas seguintes", async () => {
+  const repo = new InMemoryRepository();
+  const env = createTestEnv();
+  const cli = await repo.upsertClienteByTelefone("5514995550001", "Luciana Recorrente");
+
+  // Prévia primeiro (sexta = 5, início 2026-12-11 que já é sexta-feira)
+  const prevRes = await handleApiRequest(
+    new Request("https://espaco-romero.pages.dev/api/admin/recorrente/previa", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Admin-Password": env.ADMIN_PASSWORD!,
+      },
+      body: JSON.stringify({
+        cliente_id: cli.id,
+        servico_id: 7, // Manicure mão simples (90 min)
+        dia_semana: 5,
+        horario: "14:00",
+        frequencia: "semanal",
+        data_inicio: "2026-12-11",
+        num_ocorrencias: 4,
+      }),
+    }),
+    { env, repo, nowMs: () => FIXED_NOW_MS }
+  );
+  assertEquals(prevRes.status, 200);
+  const prevData = await prevRes.json();
+  assertEquals(prevData.total_livres, 4);
+  assertEquals(prevData.total_puladas, 0);
+
+  // Grava a série
+  const createRes = await handleApiRequest(
+    new Request("https://espaco-romero.pages.dev/api/admin/recorrente", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Admin-Password": env.ADMIN_PASSWORD!,
+      },
+      body: JSON.stringify({
+        cliente_id: cli.id,
+        servico_id: 7,
+        dia_semana: 5,
+        horario: "14:00",
+        frequencia: "semanal",
+        data_inicio: "2026-12-11",
+        num_ocorrencias: 4,
+      }),
+    }),
+    { env, repo, nowMs: () => FIXED_NOW_MS }
+  );
+  assertEquals(createRes.status, 201);
+  const created = await createRes.json();
+  assertEquals(created.total_criados, 4);
+  assert(Boolean(created.serie_id));
+  assertEquals(
+    created.criados.map((a: { data: string }) => a.data),
+    ["2026-12-11", "2026-12-18", "2026-12-25", "2027-01-01"]
+  );
+});
+
+Deno.test("22. Recorrente quinzenal: sexta sim, sexta não, 3 ocorrências -> cria nas semanas 1, 3 e 5 (não na 2 e 4)", async () => {
+  const repo = new InMemoryRepository();
+  const env = createTestEnv();
+  const cli = await repo.upsertClienteByTelefone("5514995550002", "Marina Quinzenal");
+
+  const createRes = await handleApiRequest(
+    new Request("https://espaco-romero.pages.dev/api/admin/recorrente", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Admin-Password": env.ADMIN_PASSWORD!,
+      },
+      body: JSON.stringify({
+        cliente_id: cli.id,
+        servico_id: 3, // Blindagem
+        dia_semana: 5,
+        horario: "14:00",
+        frequencia: "quinzenal",
+        data_inicio: "2026-12-11",
+        num_ocorrencias: 3,
+      }),
+    }),
+    { env, repo, nowMs: () => FIXED_NOW_MS }
+  );
+  assertEquals(createRes.status, 201);
+  const created = await createRes.json();
+  assertEquals(created.total_criados, 3);
+  // Semanas 1 (11/12), 3 (25/12) e 5 (08/01) — pula 18/12 (semana 2) e 01/01 (semana 4)
+  assertEquals(
+    created.criados.map((a: { data: string }) => a.data),
+    ["2026-12-11", "2026-12-25", "2027-01-08"]
+  );
+});
+
+Deno.test("23. Recorrente com conflito pula data ocupada, avisa motivo e cancelamento da série só cancela futuros", async () => {
+  const repo = new InMemoryRepository();
+  const env = createTestEnv();
+  const cli = await repo.upsertClienteByTelefone("5514995550003", "Renata Série");
+
+  // Ocupa a 2ª sexta-feira (2026-12-18 às 14:00) com outra cliente
+  await repo.createAgendamento({
+    cliente_nome: "Cliente Existente",
+    cliente_telefone: "5514994440000",
+    servico_id: 7,
+    inicio: saoPauloLocalToIso("2026-12-18", "14:00"),
+    fim: saoPauloLocalToIso("2026-12-18", "15:30"),
+    origem: "site",
+  });
+
+  const createRes = await handleApiRequest(
+    new Request("https://espaco-romero.pages.dev/api/admin/recorrente", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Admin-Password": env.ADMIN_PASSWORD!,
+      },
+      body: JSON.stringify({
+        cliente_id: cli.id,
+        servico_id: 7,
+        dia_semana: 5,
+        horario: "14:00",
+        frequencia: "semanal",
+        data_inicio: "2026-12-11",
+        num_ocorrencias: 4,
+      }),
+    }),
+    { env, repo, nowMs: () => FIXED_NOW_MS }
+  );
+  assertEquals(createRes.status, 201);
+  const created = await createRes.json();
+  assertEquals(created.total_criados, 3);
+  assertEquals(created.total_puladas, 1);
+  assertEquals(created.puladas[0].data, "2026-12-18");
+  assert(Boolean(created.puladas[0].motivo_pulada));
+  assertEquals(
+    created.criados.map((a: { data: string }) => a.data),
+    ["2026-12-11", "2026-12-25", "2027-01-01"]
+  );
+
+  // Marca a 1ª ocorrência (11/12) como concluída e avança o relógio para 2026-12-20
+  await repo.updateAgendamento(created.criados[0].id, { status: "concluido" });
+
+  // Cancela a série futura em 2026-12-20 -> deve cancelar 25/12 e 01/01, preservando 11/12 concluído
+  const nowDepois = saoPauloLocalToMs("2026-12-20", "10:00");
+  const cancelSerieRes = await handleApiRequest(
+    new Request(`https://espaco-romero.pages.dev/api/admin/series/${created.serie_id}/cancelar-futuros`, {
+      method: "POST",
+      headers: { "X-Admin-Password": env.ADMIN_PASSWORD! },
+    }),
+    { env, repo, nowMs: () => nowDepois }
+  );
+  assertEquals(cancelSerieRes.status, 200);
+  const cancelData = await cancelSerieRes.json();
+  assertEquals(cancelData.cancelados, 2);
+
+  const agsRenata = await repo.listAllAgendamentos({ cliente: "5514995550003" });
+  const oc1 = agsRenata.find((a) => a.id === created.criados[0].id)!;
+  const oc2 = agsRenata.find((a) => a.id === created.criados[1].id)!;
+  const oc3 = agsRenata.find((a) => a.id === created.criados[2].id)!;
+  assertEquals(oc1.status, "concluido", "Ocorrência já realizada não pode ser cancelada");
+  assertEquals(oc2.status, "cancelado");
+  assertEquals(oc3.status, "cancelado");
+});
+
+Deno.test("24. Override da admin: grava em horário bloqueado com override_bloqueio=true após confirmação; site e WhatsApp continuam recusados", async () => {
+  const repo = new InMemoryRepository();
+  const env = createTestEnv();
+
+  // Cria bloqueio terça 15/12 das 14:00 às 17:00
+  await repo.createBloqueio({
+    inicio: saoPauloLocalToIso("2026-12-15", "14:00"),
+    fim: saoPauloLocalToIso("2026-12-15", "17:00"),
+    motivo: "folga da tarde",
+  });
+
+  // 1) Página pública tenta agendar às 14:00 -> RECUSADO (409)
+  const pubRes = await handleApiRequest(
+    new Request("https://espaco-romero.pages.dev/api/public/agendamentos", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        servico_id: 7,
+        data: "2026-12-15",
+        horario: "14:00",
+        cliente_nome: "Cliente Site",
+        cliente_telefone: "(14) 99123-0001",
+      }),
+    }),
+    { env, repo, nowMs: () => FIXED_NOW_MS }
+  );
+  assertEquals(pubRes.status, 409, "Página pública não pode agendar em horário bloqueado");
+
+  // 2) WhatsApp tenta agendar às 14:00 -> RECUSADO pela ferramenta (disponivel: false)
+  await repo.updateClienteNomeConversa("5514991230002", "Cliente WhatsApp");
+  await repo.appendMensagemConversa("5514991230002", {
+    role: "assistant",
+    text: "Resumo: Manicure mão simples terça, 15/12 às 14:00 (R$ 35,00). Confirma?",
+    ts: new Date(FIXED_NOW_MS).toISOString(),
+  });
+  let waToolResp: Record<string, unknown> | undefined;
+  await processIncomingWhatsAppTurn({
+    env,
+    repo,
+    telefone: "5514991230002",
+    clienteNome: "",
+    userText: "sim, pode confirmar 15/12 às 14h",
+    nowMs: FIXED_NOW_MS,
+    fetchImpl: async (_input, init) => {
+      const reqBody = JSON.parse(String(init?.body ?? "{}"));
+      const last = reqBody.contents[reqBody.contents.length - 1];
+      const fnResp = last.parts?.find(
+        (p: Record<string, unknown>) => p.functionResponse
+      )?.functionResponse?.response;
+      if (!fnResp) {
+        return new Response(
+          JSON.stringify({
+            candidates: [{
+              content: {
+                role: "model",
+                parts: [{
+                  functionCall: {
+                    name: "criar_agendamento",
+                    args: { servico_id: 7, data: "2026-12-15", horario: "14:00" },
+                  },
+                }],
+              },
+            }],
+          }),
+          { status: 200 }
+        );
+      }
+      waToolResp = fnResp;
+      return new Response(
+        JSON.stringify({
+          candidates: [{
+            content: {
+              role: "model",
+              parts: [{ text: "Esse horário está indisponível. Quer ver outro horário?" }],
+            },
+          }],
+        }),
+        { status: 200 }
+      );
+    },
+  });
+  assertEquals(waToolResp?.sucesso, false, "WhatsApp não pode agendar em horário bloqueado");
+  assertEquals(waToolResp?.disponivel, false);
+
+  // 3) Admin tenta agendar SEM confirmação de override -> 409 com requer_confirmacao_override: true
+  const adminFirstRes = await handleApiRequest(
+    new Request("https://espaco-romero.pages.dev/api/admin/agendamentos", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Admin-Password": env.ADMIN_PASSWORD!,
+      },
+      body: JSON.stringify({
+        servico_id: 7,
+        data: "2026-12-15",
+        horario: "14:00",
+        cliente_nome: "Cliente VIP",
+        cliente_telefone: "(14) 99123-0003",
+      }),
+    }),
+    { env, repo, nowMs: () => FIXED_NOW_MS }
+  );
+  assertEquals(adminFirstRes.status, 409);
+  const firstJson = await adminFirstRes.json();
+  assertEquals(firstJson.requer_confirmacao_override, true);
+  assert(firstJson.erro.toLowerCase().includes("bloqueado"));
+
+  // 4) Admin confirma override -> 201 com override_bloqueio = true
+  const adminConfirmRes = await handleApiRequest(
+    new Request("https://espaco-romero.pages.dev/api/admin/agendamentos", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Admin-Password": env.ADMIN_PASSWORD!,
+      },
+      body: JSON.stringify({
+        servico_id: 7,
+        data: "2026-12-15",
+        horario: "14:00",
+        cliente_nome: "Cliente VIP",
+        cliente_telefone: "(14) 99123-0003",
+        override_bloqueio: true,
+      }),
+    }),
+    { env, repo, nowMs: () => FIXED_NOW_MS }
+  );
+  assertEquals(adminConfirmRes.status, 201);
+  const confirmJson = await adminConfirmRes.json();
+  assertEquals(confirmJson.override_bloqueio, true);
+  assertEquals(confirmJson.agendamento.override_bloqueio, true);
+});
+
+Deno.test("25. Override com conflito: horário que já tem outro agendamento é recusado mesmo para a administradora com override_bloqueio=true", async () => {
+  const repo = new InMemoryRepository();
+  const env = createTestEnv();
+
+  await repo.createAgendamento({
+    cliente_nome: "Primeira Cliente",
+    cliente_telefone: "5514998880001",
+    servico_id: 7, // 14:00–15:30
+    inicio: saoPauloLocalToIso("2026-12-15", "14:00"),
+    fim: saoPauloLocalToIso("2026-12-15", "15:30"),
+    origem: "site",
+  });
+
+  // Admin tenta forçar agendamento no mesmo horário mesmo passando override_bloqueio: true -> DEVE SER RECUSADO (409)
+  const conflictRes = await handleApiRequest(
+    new Request("https://espaco-romero.pages.dev/api/admin/agendamentos", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Admin-Password": env.ADMIN_PASSWORD!,
+      },
+      body: JSON.stringify({
+        servico_id: 7,
+        data: "2026-12-15",
+        horario: "14:30",
+        cliente_nome: "Segunda Cliente",
+        cliente_telefone: "5514998880002",
+        override_bloqueio: true,
+      }),
+    }),
+    { env, repo, nowMs: () => FIXED_NOW_MS }
+  );
+  assertEquals(conflictRes.status, 409, "Conflito com outro agendamento deve ser recusado mesmo para admin");
+  const json = await conflictRes.json();
+  assertEquals(json.conflito_agendamento, true);
+  assert(!json.requer_confirmacao_override, "Conflito de agendamento não oferece override");
+
+  const todos = await repo.listAllAgendamentos();
+  assertEquals(todos.length, 1, "Apenas o agendamento original deve existir");
+});
+
+Deno.test("26. Sessão pelo WhatsApp: cliente pede manicure mão e pé juntos -> confirma resumo -> cria 2 agendamentos encadeados com mesmo sessao_id", async () => {
+  const repo = new InMemoryRepository();
+  const env = createTestEnv();
+  await repo.updateConfiguracoes({ almoco_ativo: false });
+  await repo.updateClienteNomeConversa("5514991119999", "Fernanda");
+
+  // Passo 1: assistente apresentou o resumo completo da sessão (10:00–13:00, R$ 75,00)
+  await repo.appendMensagemConversa("5514991119999", {
+    role: "user",
+    text: "quero fazer manicure mão e pé dia 15/12 às 10h",
+    ts: new Date(FIXED_NOW_MS).toISOString(),
+  });
+  await repo.appendMensagemConversa("5514991119999", {
+    role: "assistant",
+    text: "Resumo: Manicure mão simples (10:00–11:30) + Manicure pé simples (11:30–13:00), total R$ 75,00 para terça, 15/12 às 10:00, no nome de Fernanda. Posso confirmar?",
+    ts: new Date(FIXED_NOW_MS).toISOString(),
+  });
+
+  // Passo 2: cliente confirma com "sim"
+  const res = await processIncomingWhatsAppTurn({
+    env,
+    repo,
+    telefone: "5514991119999",
+    clienteNome: "",
+    userText: "sim, pode confirmar",
+    nowMs: FIXED_NOW_MS,
+    fetchImpl: async (_input, init) => {
+      const reqBody = JSON.parse(String(init?.body ?? "{}"));
+      const last = reqBody.contents[reqBody.contents.length - 1];
+      const fnResp = last.parts?.find(
+        (p: Record<string, unknown>) => p.functionResponse
+      )?.functionResponse?.response;
+
+      if (!fnResp) {
+        return new Response(
+          JSON.stringify({
+            candidates: [{
+              content: {
+                role: "model",
+                parts: [{
+                  functionCall: {
+                    name: "criar_agendamento",
+                    args: { servico_ids: [7, 6], data: "2026-12-15", horario: "10:00" },
+                  },
+                }],
+              },
+            }],
+          }),
+          { status: 200 }
+        );
+      }
+
+      return new Response(
+        JSON.stringify({
+          candidates: [{
+            content: {
+              role: "model",
+              parts: [{ text: String(fnResp.mensagem_confirmacao) }],
+            },
+          }],
+        }),
+        { status: 200 }
+      );
+    },
+  });
+
+  assert(res.replyText?.includes("10:00"), "Confirmação deve mencionar início 10:00");
+  assert(res.replyText?.includes("13:00"), "Confirmação deve mencionar término 13:00");
+  assert(res.replyText?.includes("75,00"), "Confirmação deve mencionar preço total R$ 75,00");
+
+  const ags = await repo.listAgendamentosPorTelefone("5514991119999");
+  assertEquals(ags.length, 2);
+  assert(ags[0].sessao_id !== null && ags[0].sessao_id === ags[1].sessao_id);
+});
+
 
 

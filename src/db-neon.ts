@@ -4,8 +4,11 @@ import {
   Agendamento,
   AtualizarAgendamentoInput,
   Bloqueio,
+  Cliente,
+  ClienteResumo,
   Configuracoes,
   ConversaWhatsapp,
+  FiltroAgendamentos,
   MensagemHistorico,
   NovoAgendamentoInput,
   Repository,
@@ -84,7 +87,135 @@ function mapAgendamento(row: Record<string, unknown>): Agendamento {
     ia_ativa: Boolean(row.ia_ativa),
     lembrete_enviado_em: toIsoNullable(row.lembrete_enviado_em),
     criado_em: toIso(row.criado_em),
+    sessao_id: row.sessao_id ? String(row.sessao_id) : null,
+    serie_id: row.serie_id ? String(row.serie_id) : null,
+    override_bloqueio: Boolean(row.override_bloqueio ?? false),
   };
+}
+
+function mapCliente(row: Record<string, unknown>): Cliente {
+  return {
+    id: Number(row.id),
+    nome: String(row.nome),
+    telefone: String(row.telefone),
+    criado_em: toIso(row.criado_em),
+    atualizado_em: toIso(row.atualizado_em),
+  };
+}
+
+function computeClienteResumos(
+  clientes: Cliente[],
+  agendamentos: Agendamento[],
+  nowIso: string,
+  busca?: string
+): ClienteResumo[] {
+  const nowMs = Date.parse(nowIso);
+  const termo = (busca ?? "").trim().toLowerCase();
+  const termoDigits = termo.replace(/\D+/g, "");
+
+  const resumos: ClienteResumo[] = [];
+
+  for (const c of clientes) {
+    if (termo) {
+      const matchNome = c.nome.toLowerCase().includes(termo);
+      const matchTel =
+        termoDigits.length > 0 && c.telefone.includes(termoDigits);
+      if (!matchNome && !matchTel) continue;
+    }
+
+    const variants = new Set(phoneMatchVariants(c.telefone));
+    variants.add(c.telefone);
+
+    let ultimoAtendimento: string | null = null;
+    let proximoAgendamento: string | null = null;
+    let totalAtendimentos = 0;
+    let totalRealizados = 0;
+    let totalGastoCentavos = 0;
+
+    for (const a of agendamentos) {
+      if (!variants.has(normalizePhone(a.cliente_telefone)) && !variants.has(a.cliente_telefone)) {
+        continue;
+      }
+      if (a.status === "cancelado") continue;
+
+      totalAtendimentos++;
+      const iniMs = Date.parse(a.inicio);
+      const fimMs = Date.parse(a.fim);
+      const realizado = a.status === "concluido" || (a.status === "confirmado" && fimMs <= nowMs);
+
+      if (realizado) {
+        totalRealizados++;
+        totalGastoCentavos += Number(a.preco_centavos ?? 0);
+        if (!ultimoAtendimento || iniMs > Date.parse(ultimoAtendimento)) {
+          ultimoAtendimento = a.inicio;
+        }
+      } else if (a.status === "confirmado" && iniMs > nowMs) {
+        if (!proximoAgendamento || iniMs < Date.parse(proximoAgendamento)) {
+          proximoAgendamento = a.inicio;
+        }
+      }
+    }
+
+    resumos.push({
+      ...c,
+      ultimo_atendimento: ultimoAtendimento,
+      proximo_agendamento: proximoAgendamento,
+      total_atendimentos: totalAtendimentos,
+      total_realizados: totalRealizados,
+      total_gasto_centavos: totalGastoCentavos,
+    });
+  }
+
+  return resumos.sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"));
+}
+
+function filterAgendamentosList(
+  lista: Agendamento[],
+  filtro?: FiltroAgendamentos
+): Agendamento[] {
+  if (!filtro) return lista;
+  const nowMs = Date.parse(filtro.nowIso || new Date().toISOString());
+  const startMs = filtro.dataInicioIso ? Date.parse(filtro.dataInicioIso) : null;
+  const endMs = filtro.dataFimIso ? Date.parse(filtro.dataFimIso) : null;
+  const clienteTermo = (filtro.cliente ?? "").trim().toLowerCase();
+  const clienteDigits = clienteTermo.replace(/\D+/g, "");
+  const clienteVariants =
+    clienteDigits.length >= 8 ? new Set(phoneMatchVariants(clienteDigits)) : null;
+
+  return lista.filter((a) => {
+    const iniMs = Date.parse(a.inicio);
+    const fimMs = Date.parse(a.fim);
+
+    if (startMs !== null && fimMs <= startMs) return false;
+    if (endMs !== null && iniMs >= endMs) return false;
+
+    if (filtro.servicoId !== undefined && a.servico_id !== filtro.servicoId) {
+      return false;
+    }
+
+    if (filtro.status && filtro.status !== "todos") {
+      if (filtro.status === "realizado" || filtro.status === "concluido") {
+        if (a.status !== "concluido") return false;
+      } else if (filtro.status === "pendente") {
+        if (a.status !== "confirmado" || iniMs < nowMs) return false;
+      } else if (a.status !== filtro.status) {
+        return false;
+      }
+    }
+
+    if (clienteTermo) {
+      const matchNome = a.cliente_nome.toLowerCase().includes(clienteTermo);
+      const normTel = normalizePhone(a.cliente_telefone);
+      const matchTel =
+        clienteDigits.length > 0 &&
+        (a.cliente_telefone.includes(clienteDigits) ||
+          normTel.includes(clienteDigits) ||
+          Boolean(clienteVariants && clienteVariants.has(normTel)));
+      if (!matchNome && !matchTel) return false;
+    }
+
+    return true;
+  });
 }
 
 function mapBloqueio(row: Record<string, unknown>): Bloqueio {
@@ -272,6 +403,36 @@ export class NeonRepository implements Repository {
     return (rows as Record<string, unknown>[]).map(mapAgendamento);
   }
 
+  async listAllAgendamentos(filtro?: FiltroAgendamentos): Promise<Agendamento[]> {
+    const rows = await this.sql`
+      SELECT a.*,
+             s.nome AS servico_nome,
+             s.preco_centavos,
+             s.duracao_minutos
+      FROM agendamentos a
+      JOIN catalogo_servicos s ON s.id = a.servico_id
+      ORDER BY a.inicio ASC
+    `;
+    const mapped = (rows as Record<string, unknown>[]).map(mapAgendamento);
+    return filterAgendamentosList(mapped, filtro);
+  }
+
+  async listAgendamentosPorTelefone(telefone: string): Promise<Agendamento[]> {
+    const variants = phoneMatchVariants(telefone);
+    if (variants.length === 0) return [];
+    const rows = await this.sql`
+      SELECT a.*,
+             s.nome AS servico_nome,
+             s.preco_centavos,
+             s.duracao_minutos
+      FROM agendamentos a
+      JOIN catalogo_servicos s ON s.id = a.servico_id
+      WHERE a.cliente_telefone = ANY(${variants})
+      ORDER BY a.inicio DESC
+    `;
+    return (rows as Record<string, unknown>[]).map(mapAgendamento);
+  }
+
   async listAgendamentosAtivosPorTelefone(
     telefone: string,
     aPartirDeIso: string
@@ -313,6 +474,9 @@ export class NeonRepository implements Repository {
     const tel = normalizePhone(input.cliente_telefone);
     const status = input.status ?? "confirmado";
     const iaAtiva = input.ia_ativa ?? true;
+    const sessaoId = input.sessao_id ?? null;
+    const serieId = input.serie_id ?? null;
+    const overrideBloqueio = Boolean(input.override_bloqueio ?? false);
 
     if (status === "confirmado") {
       const conflicts = await this.sql`
@@ -331,16 +495,23 @@ export class NeonRepository implements Repository {
       const inserted = await this.sql`
         INSERT INTO agendamentos (
           cliente_nome, cliente_telefone, servico_id,
-          inicio, fim, status, origem, ia_ativa
+          inicio, fim, status, origem, ia_ativa,
+          sessao_id, serie_id, override_bloqueio
         )
         VALUES (
           ${input.cliente_nome.trim()}, ${tel}, ${input.servico_id},
           ${input.inicio}::timestamptz, ${input.fim}::timestamptz,
-          ${status}, ${input.origem}, ${iaAtiva}
+          ${status}, ${input.origem}, ${iaAtiva},
+          ${sessaoId}::uuid, ${serieId}::uuid, ${overrideBloqueio}
         )
         RETURNING id
       `;
       const newId = Number((inserted as Record<string, unknown>[])[0].id);
+
+      if (tel && tel !== "00000000000" && input.cliente_nome.trim()) {
+        await this.upsertClienteByTelefone(tel, input.cliente_nome.trim());
+      }
+
       const created = await this.getAgendamentoById(newId);
       if (!created) throw new Error("Falha ao carregar agendamento criado.");
       return created;
@@ -376,6 +547,12 @@ export class NeonRepository implements Repository {
         : patch.inicio && patch.inicio !== current.inicio
         ? null
         : current.lembrete_enviado_em;
+    const sessaoId = patch.sessao_id !== undefined ? patch.sessao_id : current.sessao_id;
+    const serieId = patch.serie_id !== undefined ? patch.serie_id : current.serie_id;
+    const overrideBloqueio =
+      patch.override_bloqueio !== undefined
+        ? patch.override_bloqueio
+        : current.override_bloqueio;
 
     if (status === "confirmado") {
       const conflicts = await this.sql`
@@ -401,7 +578,10 @@ export class NeonRepository implements Repository {
             fim = ${fim}::timestamptz,
             status = ${status},
             ia_ativa = ${iaAtiva},
-            lembrete_enviado_em = ${lembreteEnviado}
+            lembrete_enviado_em = ${lembreteEnviado},
+            sessao_id = ${sessaoId}::uuid,
+            serie_id = ${serieId}::uuid,
+            override_bloqueio = ${overrideBloqueio}
         WHERE id = ${id}
       `;
 
@@ -421,6 +601,129 @@ export class NeonRepository implements Repository {
       }
       throw err;
     }
+  }
+
+  async cancelarSerieFutura(serieId: string, aPartirDeIso: string): Promise<number> {
+    const rows = await this.sql`
+      UPDATE agendamentos
+      SET status = 'cancelado'
+      WHERE serie_id = ${serieId}::uuid
+        AND status = 'confirmado'
+        AND inicio > ${aPartirDeIso}::timestamptz
+      RETURNING id
+    `;
+    return (rows as unknown[]).length;
+  }
+
+  async listClientesComResumo(nowIso: string, busca?: string): Promise<ClienteResumo[]> {
+    const [clientesRows, agendamentos] = await Promise.all([
+      this.sql`SELECT id, nome, telefone, criado_em, atualizado_em FROM clientes ORDER BY LOWER(nome) ASC`,
+      this.listAllAgendamentos(),
+    ]);
+    const clientes = (clientesRows as Record<string, unknown>[]).map(mapCliente);
+    return computeClienteResumos(clientes, agendamentos, nowIso, busca);
+  }
+
+  async getClienteById(id: number): Promise<Cliente | null> {
+    const rows = await this.sql`
+      SELECT id, nome, telefone, criado_em, atualizado_em
+      FROM clientes
+      WHERE id = ${id}
+      LIMIT 1
+    `;
+    const list = rows as Record<string, unknown>[];
+    return list.length > 0 ? mapCliente(list[0]) : null;
+  }
+
+  async getClienteByTelefone(telefone: string): Promise<Cliente | null> {
+    const variants = phoneMatchVariants(telefone);
+    if (variants.length === 0) return null;
+    const rows = await this.sql`
+      SELECT id, nome, telefone, criado_em, atualizado_em
+      FROM clientes
+      WHERE telefone = ANY(${variants})
+      ORDER BY id ASC
+      LIMIT 1
+    `;
+    const list = rows as Record<string, unknown>[];
+    return list.length > 0 ? mapCliente(list[0]) : null;
+  }
+
+  async upsertClienteByTelefone(telefone: string, nome: string): Promise<Cliente> {
+    const norm = normalizePhone(telefone);
+    const nomeLimpo = nome.trim();
+    const existente = await this.getClienteByTelefone(norm);
+    if (existente) {
+      if (nomeLimpo && (!existente.nome || existente.nome.length < 2)) {
+        const updated = await this.sql`
+          UPDATE clientes
+          SET nome = ${nomeLimpo}, atualizado_em = NOW()
+          WHERE id = ${existente.id}
+          RETURNING id, nome, telefone, criado_em, atualizado_em
+        `;
+        return mapCliente((updated as Record<string, unknown>[])[0]);
+      }
+      return existente;
+    }
+
+    const rows = await this.sql`
+      INSERT INTO clientes (nome, telefone)
+      VALUES (${nomeLimpo || "Cliente"}, ${norm})
+      ON CONFLICT (telefone) DO UPDATE SET atualizado_em = NOW()
+      RETURNING id, nome, telefone, criado_em, atualizado_em
+    `;
+    return mapCliente((rows as Record<string, unknown>[])[0]);
+  }
+
+  async updateCliente(
+    id: number,
+    patch: { nome?: string; telefone?: string },
+    nowIso: string
+  ): Promise<Cliente | null> {
+    const atual = await this.getClienteById(id);
+    if (!atual) return null;
+
+    const novoNome = patch.nome !== undefined ? patch.nome.trim() : atual.nome;
+    const novoTel =
+      patch.telefone !== undefined
+        ? normalizePhone(patch.telefone)
+        : atual.telefone;
+
+    if (!novoNome || !novoTel) {
+      throw new Error("Nome e telefone são obrigatórios.");
+    }
+
+    // Impede duplicar telefone já pertencente a outro cliente
+    if (novoTel !== atual.telefone) {
+      const outro = await this.getClienteByTelefone(novoTel);
+      if (outro && outro.id !== id) {
+        throw new Error("Já existe outro cliente cadastrado com esse telefone.");
+      }
+    }
+
+    const updatedRows = await this.sql`
+      UPDATE clientes
+      SET nome = ${novoNome},
+          telefone = ${novoTel},
+          atualizado_em = NOW()
+      WHERE id = ${id}
+      RETURNING id, nome, telefone, criado_em, atualizado_em
+    `;
+
+    // Atualiza APENAS os agendamentos futuros do telefone antigo, preservando todo o histórico passado
+    const oldVariants = phoneMatchVariants(atual.telefone);
+    if (oldVariants.length > 0) {
+      await this.sql`
+        UPDATE agendamentos
+        SET cliente_nome = ${novoNome},
+            cliente_telefone = ${novoTel}
+        WHERE cliente_telefone = ANY(${oldVariants})
+          AND status = 'confirmado'
+          AND inicio >= ${nowIso}::timestamptz
+      `;
+    }
+
+    return mapCliente((updatedRows as Record<string, unknown>[])[0]);
   }
 
   async listAgendamentosParaLembrete(

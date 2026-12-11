@@ -1,11 +1,15 @@
 import { processIncomingWhatsAppTurn } from "./assistant.ts";
 import {
   addDaysYMD,
+  buildAndValidateSession,
   computeAvailableSlotsForDate,
+  computeNextSessionServices,
   formatCurrencyBRL,
   formatDuration,
+  FrequenciaRecorrente,
+  generateRecurringPreview,
   getDayBoundsIso,
-  isExactSlotAvailable,
+  inspectIntervalConflicts,
   isValidDateYMD,
   isValidTimeHM,
   normalizePhone,
@@ -15,8 +19,11 @@ import {
   toSaoPauloParts,
 } from "./scheduling.ts";
 import {
+  Agendamento,
   Env,
+  FiltroAgendamentos,
   Repository,
+  Servico,
   SlotConflictError,
   StatusAgendamento,
   UsarEmoji,
@@ -96,6 +103,21 @@ function checkCronOrAdminAuth(req: Request, env: Env): Response | null {
   }
 
   return jsonResponse({ erro: "Não autorizado para disparar lembretes." }, 401);
+}
+
+function formatAgendamentoForView(a: Agendamento) {
+  const pIni = toSaoPauloParts(a.inicio);
+  const pFim = toSaoPauloParts(a.fim);
+  return {
+    ...a,
+    data: pIni.date,
+    data_br: pIni.dateBR,
+    dia_semana: pIni.weekdayName,
+    horario: pIni.time,
+    horario_fim: pFim.time,
+    preco_formatado:
+      a.preco_centavos !== undefined ? formatCurrencyBRL(a.preco_centavos) : "",
+  };
 }
 
 function getMondayOfWeekYMD(dateStr: string): string {
@@ -194,15 +216,66 @@ export async function handleApiRequest(
       });
     }
 
+    if (path === "/api/public/sessao-proximos" && method === "GET") {
+      const data = String(url.searchParams.get("data") ?? "").trim();
+      const inicio = String(url.searchParams.get("inicio") ?? "").trim();
+
+      if (!isValidDateYMD(data) || !isValidTimeHM(inicio)) {
+        return jsonResponse(
+          { erro: "Informe data (YYYY-MM-DD) e horário (HH:MM) válidos." },
+          400
+        );
+      }
+
+      const [servicosAtivos, config] = await Promise.all([
+        repo.listServicos(true),
+        repo.getConfiguracoes(),
+      ]);
+      const bounds = getDayBoundsIso(data);
+      const [agendamentos, bloqueios] = await Promise.all([
+        repo.listAgendamentosRange(bounds.startIso, bounds.endIso),
+        repo.listBloqueiosRange(bounds.startIso, bounds.endIso),
+      ]);
+
+      const disponiveis = computeNextSessionServices({
+        dateStr: data,
+        startAfterTimeStr: inicio,
+        servicosAtivos,
+        config,
+        agendamentos,
+        bloqueios,
+        nowMs,
+      });
+
+      return jsonResponse({
+        data,
+        inicio,
+        servicos: disponiveis.map((s) => ({
+          id: s.id,
+          nome: s.nome,
+          preco_centavos: s.preco_centavos,
+          preco_formatado: formatCurrencyBRL(s.preco_centavos),
+          duracao_minutos: s.duracao_minutos,
+          duracao_formatada: formatDuration(s.duracao_minutos),
+          horario_inicio: s.horario_inicio,
+          horario_fim: s.horario_fim,
+        })),
+      });
+    }
+
     if (path === "/api/public/agendamentos" && method === "POST") {
       const body = (await req.json()) as Record<string, unknown>;
-      const servicoId = Number(body.servico_id);
+      const rawIds = Array.isArray(body.servico_ids)
+        ? body.servico_ids.map(Number).filter((n) => n > 0)
+        : body.servico_id
+        ? [Number(body.servico_id)]
+        : [];
       const data = String(body.data ?? "").trim();
       const horario = String(body.horario ?? "").trim();
       const clienteNome = String(body.cliente_nome ?? "").trim();
       const clienteTelefone = normalizePhone(String(body.cliente_telefone ?? ""));
 
-      if (!servicoId || !isValidDateYMD(data) || !isValidTimeHM(horario)) {
+      if (rawIds.length === 0 || !isValidDateYMD(data) || !isValidTimeHM(horario)) {
         return jsonResponse({ erro: "Serviço, data ou horário inválidos." }, 400);
       }
       if (clienteNome.length < 2) {
@@ -215,12 +288,16 @@ export async function handleApiRequest(
         );
       }
 
-      const [servico, config] = await Promise.all([
-        repo.getServicoById(servicoId),
+      const [servicosCarregados, config] = await Promise.all([
+        Promise.all(rawIds.map((sid) => repo.getServicoById(sid))),
         repo.getConfiguracoes(),
       ]);
-      if (!servico || !servico.ativo) {
-        return jsonResponse({ erro: "Serviço indisponível." }, 404);
+      const servicos: Servico[] = [];
+      for (const s of servicosCarregados) {
+        if (!s || !s.ativo) {
+          return jsonResponse({ erro: "Serviço indisponível." }, 404);
+        }
+        servicos.push(s);
       }
 
       const bounds = getDayBoundsIso(data);
@@ -229,95 +306,130 @@ export async function handleApiRequest(
         repo.listBloqueiosRange(bounds.startIso, bounds.endIso),
       ]);
 
-      // Idempotência: se já existe agendamento confirmado para o mesmo telefone + serviço + data e hora, devolve a confirmação existente
-      const targetStartMs = saoPauloLocalToMs(data, horario);
-      const variants = new Set(phoneMatchVariants(clienteTelefone));
-      const existenteMesmaCliente = agendamentos.find(
-        (a) =>
-          a.status === "confirmado" &&
-          a.servico_id === servico.id &&
-          Date.parse(a.inicio) === targetStartMs &&
-          variants.has(normalizePhone(a.cliente_telefone))
-      );
-      if (existenteMesmaCliente) {
-        const pIni = toSaoPauloParts(existenteMesmaCliente.inicio);
-        const pFim = toSaoPauloParts(existenteMesmaCliente.fim);
-        return jsonResponse(
-          {
-            ja_estava_agendado: true,
-            confirmacao: {
-              id: existenteMesmaCliente.id,
-              cliente_nome: existenteMesmaCliente.cliente_nome,
-              servico_nome: servico.nome,
-              preco_centavos: servico.preco_centavos,
-              preco_formatado: formatCurrencyBRL(servico.preco_centavos),
-              duracao_minutos: servico.duracao_minutos,
-              duracao_formatada: formatDuration(servico.duracao_minutos),
-              data: pIni.date,
-              data_br: pIni.dateBR,
-              dia_semana: pIni.weekdayName,
-              horario: pIni.time,
-              horario_fim: pFim.time,
-            },
-          },
-          200
+      // Idempotência para agendamento único repetido pelo mesmo telefone + serviço + data/hora
+      if (servicos.length === 1) {
+        const servico = servicos[0];
+        const targetStartMs = saoPauloLocalToMs(data, horario);
+        const variants = new Set(phoneMatchVariants(clienteTelefone));
+        const existenteMesmaCliente = agendamentos.find(
+          (a) =>
+            a.status === "confirmado" &&
+            a.servico_id === servico.id &&
+            Date.parse(a.inicio) === targetStartMs &&
+            variants.has(normalizePhone(a.cliente_telefone))
         );
+        if (existenteMesmaCliente) {
+          const pIni = toSaoPauloParts(existenteMesmaCliente.inicio);
+          const pFim = toSaoPauloParts(existenteMesmaCliente.fim);
+          return jsonResponse(
+            {
+              ja_estava_agendado: true,
+              confirmacao: {
+                id: existenteMesmaCliente.id,
+                cliente_nome: existenteMesmaCliente.cliente_nome,
+                servico_nome: servico.nome,
+                preco_centavos: servico.preco_centavos,
+                preco_formatado: formatCurrencyBRL(servico.preco_centavos),
+                duracao_minutos: servico.duracao_minutos,
+                duracao_formatada: formatDuration(servico.duracao_minutos),
+                data: pIni.date,
+                data_br: pIni.dateBR,
+                dia_semana: pIni.weekdayName,
+                horario: pIni.time,
+                horario_fim: pFim.time,
+              },
+            },
+            200
+          );
+        }
       }
 
-      const check = isExactSlotAvailable({
+      // Página pública NUNCA permite override de bloqueios, folga, almoço ou expediente
+      const validacao = buildAndValidateSession({
         dateStr: data,
-        timeStr: horario,
-        duracaoMinutos: servico.duracao_minutos,
+        startTimeStr: horario,
+        servicos,
         config,
         agendamentos,
         bloqueios,
         nowMs,
+        allowPastSlots: false,
       });
 
-      if (!check.available || !check.slot) {
+      if (validacao.motivoPassado) {
+        return jsonResponse({ erro: validacao.motivoPassado }, 409);
+      }
+      if (validacao.conflitoAgendamento || validacao.motivosBloqueio.length > 0) {
         return jsonResponse(
           {
             erro:
-              check.reason ||
-              "Esse horário acabou de ser ocupado. Escolha outro horário livre.",
+              validacao.motivosBloqueio[0] ||
+              "Esse horário não comporta todos os procedimentos selecionados. Escolha outro horário livre.",
           },
           409
         );
       }
 
+      const sessaoId = servicos.length > 1 ? crypto.randomUUID() : null;
+      const criados: Agendamento[] = [];
+
       try {
         await repo.updateClienteNomeConversa(clienteTelefone, clienteNome);
-        const criado = await repo.createAgendamento({
-          cliente_nome: clienteNome,
-          cliente_telefone: clienteTelefone,
-          servico_id: servico.id,
-          inicio: check.slot.inicio_iso,
-          fim: check.slot.fim_iso,
-          status: "confirmado",
-          origem: "site",
-          ia_ativa: true,
-        });
+        for (const seg of validacao.segments) {
+          const criado = await repo.createAgendamento({
+            cliente_nome: clienteNome,
+            cliente_telefone: clienteTelefone,
+            servico_id: seg.servico.id,
+            inicio: seg.inicioIso,
+            fim: seg.fimIso,
+            status: "confirmado",
+            origem: "site",
+            ia_ativa: true,
+            sessao_id: sessaoId,
+            override_bloqueio: false,
+          });
+          criados.push(criado);
+        }
+
+        const primeiroSeg = validacao.segments[0];
+        const ultimoSeg = validacao.segments[validacao.segments.length - 1];
+        const pIni = toSaoPauloParts(primeiroSeg.inicioIso);
+        const nomesServicos = servicos.map((s) => s.nome).join(" + ");
 
         return jsonResponse(
           {
             confirmacao: {
-              id: criado.id,
-              cliente_nome: criado.cliente_nome,
-              servico_nome: servico.nome,
-              preco_centavos: servico.preco_centavos,
-              preco_formatado: formatCurrencyBRL(servico.preco_centavos),
-              duracao_minutos: servico.duracao_minutos,
-              duracao_formatada: formatDuration(servico.duracao_minutos),
-              data: check.slot.data,
-              data_br: check.slot.data_br,
-              dia_semana: check.slot.dia_semana,
-              horario: check.slot.horario,
-              horario_fim: check.slot.horario_fim,
+              id: criados[0].id,
+              sessao_id: sessaoId,
+              cliente_nome: clienteNome,
+              servico_nome: nomesServicos,
+              preco_centavos: validacao.precoTotalCentavos,
+              preco_formatado: formatCurrencyBRL(validacao.precoTotalCentavos),
+              duracao_minutos: validacao.duracaoTotalMinutos,
+              duracao_formatada: formatDuration(validacao.duracaoTotalMinutos),
+              data: pIni.date,
+              data_br: pIni.dateBR,
+              dia_semana: pIni.weekdayName,
+              horario: primeiroSeg.horarioInicio,
+              horario_fim: ultimoSeg.horarioFim,
+              itens: criados.map((c, idx) => ({
+                id: c.id,
+                servico_nome: validacao.segments[idx].servico.nome,
+                preco_formatado: formatCurrencyBRL(
+                  validacao.segments[idx].servico.preco_centavos
+                ),
+                horario: validacao.segments[idx].horarioInicio,
+                horario_fim: validacao.segments[idx].horarioFim,
+              })),
             },
           },
           201
         );
       } catch (err) {
+        // Se algum item posterior falhar por concorrência, cancela os já inseridos nesta tentativa (sem DELETE)
+        for (const c of criados) {
+          await repo.updateAgendamento(c.id, { status: "cancelado" });
+        }
         if (err instanceof SlotConflictError) {
           return jsonResponse({ erro: err.message }, 409);
         }
@@ -549,59 +661,158 @@ export async function handleApiRequest(
         });
       }
 
-      // 4.2 Criar agendamento manual pelo painel
+      // 4.1b Lista completa de todos os agendamentos (futuros e passados) com filtros
+      if (path === "/api/admin/agendamentos" && method === "GET") {
+        const dataInicioParam = String(url.searchParams.get("data_inicio") ?? "").trim();
+        const dataFimParam = String(url.searchParams.get("data_fim") ?? "").trim();
+        const clienteParam = String(url.searchParams.get("cliente") ?? "").trim();
+        const servicoParam = url.searchParams.get("servico_id");
+        const statusParam = String(url.searchParams.get("status") ?? "todos").trim();
+
+        const filtro: FiltroAgendamentos = {
+          nowIso: new Date(nowMs).toISOString(),
+        };
+        if (dataInicioParam && isValidDateYMD(dataInicioParam)) {
+          filtro.dataInicioIso = getDayBoundsIso(dataInicioParam).startIso;
+        }
+        if (dataFimParam && isValidDateYMD(dataFimParam)) {
+          filtro.dataFimIso = getDayBoundsIso(dataFimParam).endIso;
+        }
+        if (clienteParam) filtro.cliente = clienteParam;
+        if (servicoParam && Number(servicoParam) > 0) {
+          filtro.servicoId = Number(servicoParam);
+        }
+        if (
+          ["confirmado", "pendente", "cancelado", "concluido", "realizado", "todos"].includes(
+            statusParam
+          )
+        ) {
+          filtro.status = statusParam as FiltroAgendamentos["status"];
+        }
+
+        const lista = await repo.listAllAgendamentos(filtro);
+        return jsonResponse({
+          total: lista.length,
+          agendamentos: lista.map(formatAgendamentoForView),
+        });
+      }
+
+      // 4.2 Criar agendamento manual pelo painel (suporta sessão multi-procedimento + override de bloqueio)
       if (path === "/api/admin/agendamentos" && method === "POST") {
         const body = (await req.json()) as Record<string, unknown>;
         const clienteNome = String(body.cliente_nome ?? "").trim();
         const clienteTelefone = normalizePhone(String(body.cliente_telefone ?? ""));
-        const servicoId = Number(body.servico_id);
+        const rawIds = Array.isArray(body.servico_ids)
+          ? body.servico_ids.map(Number).filter((n) => n > 0)
+          : body.servico_id
+          ? [Number(body.servico_id)]
+          : [];
         const data = String(body.data ?? "").trim();
         const horario = String(body.horario ?? "").trim();
+        const overrideConfirmado = Boolean(
+          body.override_bloqueio || body.confirmar_override
+        );
 
-        if (!clienteNome || !servicoId || !isValidDateYMD(data) || !isValidTimeHM(horario)) {
+        if (!clienteNome || rawIds.length === 0 || !isValidDateYMD(data) || !isValidTimeHM(horario)) {
           return jsonResponse({ erro: "Preencha cliente, serviço, data e horário." }, 400);
         }
 
-        const servico = await repo.getServicoById(servicoId);
-        if (!servico) return jsonResponse({ erro: "Serviço não encontrado." }, 404);
+        const [servicosCarregados, config] = await Promise.all([
+          Promise.all(rawIds.map((sid) => repo.getServicoById(sid))),
+          repo.getConfiguracoes(),
+        ]);
+        const servicos: Servico[] = [];
+        for (const s of servicosCarregados) {
+          if (!s) return jsonResponse({ erro: "Serviço não encontrado." }, 404);
+          servicos.push(s);
+        }
 
-        const startMs = saoPauloLocalToMs(data, horario);
-        const endMs = startMs + servico.duracao_minutos * 60 * 1000;
-        const inicioIso = new Date(startMs).toISOString();
-        const fimIso = new Date(endMs).toISOString();
+        const bounds = getDayBoundsIso(data);
+        const [agendamentosDia, bloqueiosDia] = await Promise.all([
+          repo.listAgendamentosRange(bounds.startIso, bounds.endIso),
+          repo.listBloqueiosRange(bounds.startIso, bounds.endIso),
+        ]);
 
-        // Verifica bloqueios no intervalo
-        const bloqueiosConflito = await repo.listBloqueiosRange(inicioIso, fimIso);
-        if (bloqueiosConflito.length > 0) {
+        const validacao = buildAndValidateSession({
+          dateStr: data,
+          startTimeStr: horario,
+          servicos,
+          config,
+          agendamentos: agendamentosDia,
+          bloqueios: bloqueiosDia,
+          nowMs,
+          allowPastSlots: true,
+        });
+
+        // Regra dura: override NUNCA vale para conflito com outro agendamento já marcado!
+        if (validacao.conflitoAgendamento) {
+          const cIni = toSaoPauloParts(validacao.conflitoAgendamento.inicio).time;
+          const cFim = toSaoPauloParts(validacao.conflitoAgendamento.fim).time;
           return jsonResponse(
             {
-              erro: `Horário conflita com bloqueio (${bloqueiosConflito[0].motivo}).`,
+              erro: `Conflito com outro agendamento já marcado (${validacao.conflitoAgendamento.cliente_nome}, ${cIni}–${cFim}).`,
+              conflito_agendamento: true,
             },
             409
           );
         }
 
+        // Se está bloqueado / almoço / folga / fora do expediente e a admin ainda não confirmou o override, pede confirmação explícita
+        if (validacao.motivosBloqueio.length > 0 && !overrideConfirmado) {
+          return jsonResponse(
+            {
+              erro: `Esse horário está bloqueado (${validacao.motivosBloqueio.join("; ")}). Confirma que quer abrir só para essa cliente?`,
+              requer_confirmacao_override: true,
+              motivos_bloqueio: validacao.motivosBloqueio,
+            },
+            409
+          );
+        }
+
+        const sessaoId = servicos.length > 1 ? crypto.randomUUID() : null;
+        const usaOverride = validacao.motivosBloqueio.length > 0 && overrideConfirmado;
+        const criados: Agendamento[] = [];
+
         try {
-          const criado = await repo.createAgendamento({
-            cliente_nome: clienteNome,
-            cliente_telefone: clienteTelefone || "00000000000",
-            servico_id: servico.id,
-            inicio: inicioIso,
-            fim: fimIso,
-            status: "confirmado",
-            origem: "site",
-            ia_ativa: true,
-          });
-          return jsonResponse({ agendamento: criado }, 201);
+          for (const seg of validacao.segments) {
+            const criado = await repo.createAgendamento({
+              cliente_nome: clienteNome,
+              cliente_telefone: clienteTelefone || "00000000000",
+              servico_id: seg.servico.id,
+              inicio: seg.inicioIso,
+              fim: seg.fimIso,
+              status: "confirmado",
+              origem: "site",
+              ia_ativa: true,
+              sessao_id: sessaoId,
+              override_bloqueio: usaOverride,
+            });
+            criados.push(criado);
+          }
+
+          return jsonResponse(
+            {
+              agendamento: formatAgendamentoForView(criados[0]),
+              agendamentos: criados.map(formatAgendamentoForView),
+              sessao_id: sessaoId,
+              override_bloqueio: usaOverride,
+              preco_total_centavos: validacao.precoTotalCentavos,
+              duracao_total_minutos: validacao.duracaoTotalMinutos,
+            },
+            201
+          );
         } catch (err) {
+          for (const c of criados) {
+            await repo.updateAgendamento(c.id, { status: "cancelado" });
+          }
           if (err instanceof SlotConflictError) {
-            return jsonResponse({ erro: err.message }, 409);
+            return jsonResponse({ erro: err.message, conflito_agendamento: true }, 409);
           }
           throw err;
         }
       }
 
-      // 4.3 Editar / Confirmar / Cancelar / Concluir / Pausar IA de agendamento
+      // 4.3 Editar / Confirmar / Cancelar / Concluir / Pausar IA de agendamento (com suporte a override de bloqueio)
       const agMatch = path.match(/^\/api\/admin\/agendamentos\/(\d+)$/);
       if (agMatch && method === "PATCH") {
         const id = Number(agMatch[1]);
@@ -643,24 +854,56 @@ export async function handleApiRequest(
           return jsonResponse({ erro: "Status inválido." }, 400);
         }
 
+        const overrideConfirmado = Boolean(
+          body.override_bloqueio || body.confirmar_override
+        );
+        let novoOverride = atual.override_bloqueio;
+
         if (
           novoStatus === "confirmado" &&
           (novoInicioIso !== atual.inicio ||
             novoFimIso !== atual.fim ||
             atual.status !== "confirmado")
         ) {
-          const bloqueiosConflito = await repo.listBloqueiosRange(
-            novoInicioIso,
-            novoFimIso
-          );
-          if (bloqueiosConflito.length > 0) {
+          const bounds = getDayBoundsIso(novaData);
+          const [config, agendamentosDia, bloqueiosDia] = await Promise.all([
+            repo.getConfiguracoes(),
+            repo.listAgendamentosRange(bounds.startIso, bounds.endIso),
+            repo.listBloqueiosRange(bounds.startIso, bounds.endIso),
+          ]);
+
+          const check = inspectIntervalConflicts({
+            dateStr: novaData,
+            startTimeStr: novoHorario,
+            duracaoMinutos: servico.duracao_minutos,
+            config,
+            agendamentos: agendamentosDia,
+            bloqueios: bloqueiosDia,
+            excludeAgendamentoId: id,
+          });
+
+          if (check.conflitoAgendamento) {
             return jsonResponse(
               {
-                erro: `Conflito com bloqueio na agenda: ${bloqueiosConflito[0].motivo}.`,
+                erro: `Conflito com outro agendamento já marcado (${check.conflitoAgendamento.cliente_nome}).`,
+                conflito_agendamento: true,
               },
               409
             );
           }
+
+          if (check.motivosBloqueio.length > 0 && !overrideConfirmado) {
+            return jsonResponse(
+              {
+                erro: `Esse horário está bloqueado (${check.motivosBloqueio.join("; ")}). Confirma que quer abrir só para essa cliente?`,
+                requer_confirmacao_override: true,
+                motivos_bloqueio: check.motivosBloqueio,
+              },
+              409
+            );
+          }
+
+          novoOverride = check.motivosBloqueio.length > 0 && overrideConfirmado;
         }
 
         try {
@@ -679,14 +922,258 @@ export async function handleApiRequest(
             status: novoStatus,
             ia_ativa:
               body.ia_ativa !== undefined ? Boolean(body.ia_ativa) : undefined,
+            override_bloqueio: novoOverride,
           });
-          return jsonResponse({ agendamento: atualizado });
+          return jsonResponse({
+            agendamento: atualizado ? formatAgendamentoForView(atualizado) : null,
+          });
         } catch (err) {
           if (err instanceof SlotConflictError) {
-            return jsonResponse({ erro: err.message }, 409);
+            return jsonResponse({ erro: err.message, conflito_agendamento: true }, 409);
           }
           throw err;
         }
+      }
+
+      // 4.3b Clientes (listar, ficha com histórico, editar nome/telefone)
+      if (path === "/api/admin/clientes" && method === "GET") {
+        const busca = String(url.searchParams.get("busca") ?? "").trim();
+        const clientes = await repo.listClientesComResumo(
+          new Date(nowMs).toISOString(),
+          busca
+        );
+        return jsonResponse({
+          total: clientes.length,
+          clientes: clientes.map((c) => ({
+            ...c,
+            ultimo_atendimento_br: c.ultimo_atendimento
+              ? `${toSaoPauloParts(c.ultimo_atendimento).dateBR} ${toSaoPauloParts(c.ultimo_atendimento).time}`
+              : null,
+            proximo_agendamento_br: c.proximo_agendamento
+              ? `${toSaoPauloParts(c.proximo_agendamento).dateBR} ${toSaoPauloParts(c.proximo_agendamento).time}`
+              : null,
+            total_gasto_formatado: formatCurrencyBRL(c.total_gasto_centavos),
+          })),
+        });
+      }
+
+      const cliMatch = path.match(/^\/api\/admin\/clientes\/(\d+)$/);
+      if (cliMatch && method === "GET") {
+        const id = Number(cliMatch[1]);
+        const cliente = await repo.getClienteById(id);
+        if (!cliente) return jsonResponse({ erro: "Cliente não encontrado." }, 404);
+
+        const [historico, resumos] = await Promise.all([
+          repo.listAgendamentosPorTelefone(cliente.telefone),
+          repo.listClientesComResumo(new Date(nowMs).toISOString()),
+        ]);
+        const resumo = resumos.find((r) => r.id === id);
+
+        return jsonResponse({
+          cliente: {
+            ...cliente,
+            total_atendimentos: resumo?.total_atendimentos ?? 0,
+            total_realizados: resumo?.total_realizados ?? 0,
+            total_gasto_centavos: resumo?.total_gasto_centavos ?? 0,
+            total_gasto_formatado: formatCurrencyBRL(
+              resumo?.total_gasto_centavos ?? 0
+            ),
+            ultimo_atendimento_br: resumo?.ultimo_atendimento
+              ? `${toSaoPauloParts(resumo.ultimo_atendimento).dateBR} ${toSaoPauloParts(resumo.ultimo_atendimento).time}`
+              : null,
+            proximo_agendamento_br: resumo?.proximo_agendamento
+              ? `${toSaoPauloParts(resumo.proximo_agendamento).dateBR} ${toSaoPauloParts(resumo.proximo_agendamento).time}`
+              : null,
+          },
+          historico: historico.map(formatAgendamentoForView),
+        });
+      }
+
+      if (cliMatch && method === "PATCH") {
+        const id = Number(cliMatch[1]);
+        const body = (await req.json()) as { nome?: string; telefone?: string };
+        try {
+          const atualizado = await repo.updateCliente(
+            id,
+            { nome: body.nome, telefone: body.telefone },
+            new Date(nowMs).toISOString()
+          );
+          if (!atualizado) {
+            return jsonResponse({ erro: "Cliente não encontrado." }, 404);
+          }
+          await repo.updateClienteNomeConversa(atualizado.telefone, atualizado.nome);
+          return jsonResponse({ cliente: atualizado });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : "Erro ao atualizar cliente.";
+          return jsonResponse({ erro: msg }, 400);
+        }
+      }
+
+      // 4.3c Agendamento Recorrente (prévia, criação em série e cancelar futuros da série)
+      if (
+        (path === "/api/admin/recorrente/previa" || path === "/api/admin/recorrente") &&
+        method === "POST"
+      ) {
+        const body = (await req.json()) as Record<string, unknown>;
+        const clienteId = body.cliente_id ? Number(body.cliente_id) : null;
+        let clienteNome = String(body.cliente_nome ?? "").trim();
+        let clienteTelefone = normalizePhone(String(body.cliente_telefone ?? ""));
+
+        if (clienteId) {
+          const cli = await repo.getClienteById(clienteId);
+          if (!cli) return jsonResponse({ erro: "Cliente não encontrado." }, 404);
+          clienteNome = cli.nome;
+          clienteTelefone = cli.telefone;
+        }
+
+        const servicoId = Number(body.servico_id);
+        const diaSemana = Number(body.dia_semana);
+        const horario = String(body.horario ?? "").trim();
+        const frequencia: FrequenciaRecorrente =
+          String(body.frequencia) === "quinzenal" ? "quinzenal" : "semanal";
+        const dataInicio = String(body.data_inicio ?? "").trim();
+        const dataFim = body.data_fim ? String(body.data_fim).trim() : undefined;
+        const numOcorrencias = body.num_ocorrencias
+          ? Number(body.num_ocorrencias)
+          : undefined;
+        const overrideBloqueio = Boolean(body.override_bloqueio);
+
+        if (
+          !servicoId ||
+          Number.isNaN(diaSemana) ||
+          diaSemana < 0 ||
+          diaSemana > 6 ||
+          !isValidTimeHM(horario) ||
+          !isValidDateYMD(dataInicio) ||
+          (!dataFim && !numOcorrencias)
+        ) {
+          return jsonResponse(
+            {
+              erro: "Preencha serviço, dia da semana, horário, data de início e quantidade de ocorrências ou data final.",
+            },
+            400
+          );
+        }
+
+        if (path === "/api/admin/recorrente" && (!clienteNome || !clienteTelefone)) {
+          return jsonResponse(
+            { erro: "Selecione um cliente cadastrado (nome e telefone)." },
+            400
+          );
+        }
+
+        const [servico, config] = await Promise.all([
+          repo.getServicoById(servicoId),
+          repo.getConfiguracoes(),
+        ]);
+        if (!servico) return jsonResponse({ erro: "Serviço não encontrado." }, 404);
+
+        const maxHorizonDays = dataFim ? 400 : (numOcorrencias ?? 12) * 15 + 14;
+        const rangeEndDate =
+          dataFim && isValidDateYMD(dataFim)
+            ? addDaysYMD(dataFim, 1)
+            : addDaysYMD(dataInicio, maxHorizonDays);
+
+        const [agendamentosRange, bloqueiosRange] = await Promise.all([
+          repo.listAgendamentosRange(
+            getDayBoundsIso(dataInicio).startIso,
+            getDayBoundsIso(rangeEndDate).endIso
+          ),
+          repo.listBloqueiosRange(
+            getDayBoundsIso(dataInicio).startIso,
+            getDayBoundsIso(rangeEndDate).endIso
+          ),
+        ]);
+
+        const ocorrencias = generateRecurringPreview({
+          dataInicio,
+          dataFim,
+          numOcorrencias,
+          diaSemana,
+          horario,
+          frequencia,
+          duracaoMinutos: servico.duracao_minutos,
+          config,
+          agendamentos: agendamentosRange,
+          bloqueios: bloqueiosRange,
+          overrideBloqueio,
+        });
+
+        const livres = ocorrencias.filter((o) => o.status === "livre");
+        const puladas = ocorrencias.filter((o) => o.status === "pulada");
+
+        if (path === "/api/admin/recorrente/previa") {
+          return jsonResponse({
+            servico: {
+              id: servico.id,
+              nome: servico.nome,
+              preco_formatado: formatCurrencyBRL(servico.preco_centavos),
+              duracao_minutos: servico.duracao_minutos,
+            },
+            frequencia,
+            total_solicitadas: ocorrencias.length,
+            total_livres: livres.length,
+            total_puladas: puladas.length,
+            ocorrencias,
+            livres,
+            puladas,
+          });
+        }
+
+        const serieId = crypto.randomUUID();
+        const criados: Agendamento[] = [];
+        const puladasFinais = [...puladas];
+
+        for (const oc of livres) {
+          try {
+            const criado = await repo.createAgendamento({
+              cliente_nome: clienteNome,
+              cliente_telefone: clienteTelefone,
+              servico_id: servico.id,
+              inicio: oc.inicio_iso,
+              fim: oc.fim_iso,
+              status: "confirmado",
+              origem: "site",
+              ia_ativa: true,
+              serie_id: serieId,
+              override_bloqueio: Boolean(oc.usa_override),
+            });
+            criados.push(criado);
+          } catch (err) {
+            if (err instanceof SlotConflictError) {
+              puladasFinais.push({
+                ...oc,
+                status: "pulada",
+                motivo_pulada: "Conflito detectado ao gravar (outro agendamento existente).",
+              });
+            } else {
+              throw err;
+            }
+          }
+        }
+
+        return jsonResponse(
+          {
+            serie_id: serieId,
+            criados: criados.map(formatAgendamentoForView),
+            puladas: puladasFinais,
+            total_criados: criados.length,
+            total_puladas: puladasFinais.length,
+          },
+          201
+        );
+      }
+
+      const serieCancelMatch = path.match(
+        /^\/api\/admin\/series\/([0-9a-fA-F-]+)\/cancelar-futuros$/
+      );
+      if (serieCancelMatch && method === "POST") {
+        const serieId = serieCancelMatch[1];
+        const cancelados = await repo.cancelarSerieFutura(
+          serieId,
+          new Date(nowMs).toISOString()
+        );
+        return jsonResponse({ serie_id: serieId, cancelados });
       }
 
       // 4.4 Bloqueios (listar, criar, excluir)

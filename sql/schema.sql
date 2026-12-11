@@ -107,3 +107,24 @@ VALUES
   ('Manicure pé simples', 4000, 90, TRUE, FALSE),
   ('Manicure mão simples', 3500, 90, TRUE, FALSE)
 ON CONFLICT (nome) DO NOTHING;
+
+-- ============================================================================
+-- Evolução aditiva: clientes, sessões multi-procedimento, recorrência e override
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS clientes (
+  id SERIAL PRIMARY KEY,
+  nome TEXT NOT NULL,
+  telefone TEXT NOT NULL UNIQUE,
+  criado_em TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  atualizado_em TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_clientes_nome ON clientes (LOWER(nome));
+
+ALTER TABLE agendamentos ADD COLUMN IF NOT EXISTS sessao_id UUID NULL;
+ALTER TABLE agendamentos ADD COLUMN IF NOT EXISTS serie_id UUID NULL;
+ALTER TABLE agendamentos ADD COLUMN IF NOT EXISTS override_bloqueio BOOLEAN NOT NULL DEFAULT FALSE;
+
+CREATE INDEX IF NOT EXISTS idx_agendamentos_sessao_id ON agendamentos (sessao_id) WHERE sessao_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_agendamentos_serie_id ON agendamentos (serie_id) WHERE serie_id IS NOT NULL;

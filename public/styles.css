@@ -696,3 +696,141 @@ textarea:focus {
   color: var(--text-muted);
   margin: 24px 0;
 }
+
+/* Badges extras: Override, Recorrente, Sessão */
+.badge-override {
+  background: #fde8ef;
+  color: #8f2445;
+  border: 1px solid #f2bfd0;
+}
+
+.badge-recorrente {
+  background: #e9eefc;
+  color: #2b4c9b;
+}
+
+.badge-sessao {
+  background: #f3eafc;
+  color: #62329a;
+}
+
+/* Bloco contínuo de sessão na agenda */
+.session-group {
+  border: 1.5px solid #d9b8c3;
+  border-left: 5px solid var(--primary);
+  border-radius: var(--radius-sm);
+  padding: 14px 16px;
+  margin-bottom: 12px;
+  background: #fffafb;
+}
+
+.session-group-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-bottom: 10px;
+  margin-bottom: 10px;
+  border-bottom: 1px dashed var(--border);
+}
+
+.session-proc-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #fff;
+  border: 1px solid var(--border);
+  margin-top: 6px;
+}
+
+/* Filtros & Lista de Clientes */
+.filters-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+  align-items: end;
+}
+
+.clickable-card {
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.clickable-card:hover {
+  border-color: var(--primary);
+  background: #fdfafb;
+}
+
+.client-metrics {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 0.84rem;
+  color: var(--text-muted);
+  margin-top: 4px;
+}
+
+.modal-card.wide {
+  max-width: 640px;
+}
+
+/* Prévia de Agendamento Recorrente */
+.preview-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 240px;
+  overflow-y: auto;
+  margin: 10px 0 14px;
+}
+
+.preview-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 0.86rem;
+}
+
+.preview-item.livre {
+  background: var(--success-bg);
+  color: var(--success);
+  border: 1px solid #bfe3d1;
+}
+
+.preview-item.pulada {
+  background: var(--warning-bg);
+  color: var(--warning);
+  border: 1px solid #f3d7ad;
+}
+
+/* Adicionar procedimento na mesma visita (Página pública e Admin) */
+.extra-proc-box {
+  border: 1px dashed var(--gold);
+  border-radius: var(--radius-sm);
+  padding: 12px 14px;
+  margin-bottom: 14px;
+  background: #fffcf9;
+}
+
+.extra-proc-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: #fff;
+  border: 1px solid var(--border);
+  margin-top: 6px;
+  font-size: 0.88rem;
+}

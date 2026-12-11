@@ -45,6 +45,34 @@ export interface Agendamento {
   ia_ativa: boolean;
   lembrete_enviado_em: string | null;
   criado_em: string;
+  sessao_id: string | null;
+  serie_id: string | null;
+  override_bloqueio: boolean;
+}
+
+export interface Cliente {
+  id: number;
+  nome: string;
+  telefone: string;
+  criado_em: string;
+  atualizado_em: string;
+}
+
+export interface ClienteResumo extends Cliente {
+  ultimo_atendimento: string | null;
+  proximo_agendamento: string | null;
+  total_atendimentos: number;
+  total_realizados: number;
+  total_gasto_centavos: number;
+}
+
+export interface FiltroAgendamentos {
+  dataInicioIso?: string;
+  dataFimIso?: string;
+  cliente?: string;
+  servicoId?: number;
+  status?: StatusAgendamento | "pendente" | "realizado" | "todos";
+  nowIso?: string;
 }
 
 export interface Bloqueio {
@@ -94,6 +122,9 @@ export interface NovoAgendamentoInput {
   status?: StatusAgendamento;
   origem: OrigemAgendamento;
   ia_ativa?: boolean;
+  sessao_id?: string | null;
+  serie_id?: string | null;
+  override_bloqueio?: boolean;
 }
 
 export interface AtualizarAgendamentoInput {
@@ -105,6 +136,9 @@ export interface AtualizarAgendamentoInput {
   status?: StatusAgendamento;
   ia_ativa?: boolean;
   lembrete_enviado_em?: string | null;
+  sessao_id?: string | null;
+  serie_id?: string | null;
+  override_bloqueio?: boolean;
 }
 
 export interface SlotDisponivel {
@@ -139,12 +173,26 @@ export interface Repository {
 
   // Agendamentos
   listAgendamentosRange(inicioIso: string, fimIso: string): Promise<Agendamento[]>;
+  listAllAgendamentos(filtro?: FiltroAgendamentos): Promise<Agendamento[]>;
   listAgendamentosAtivosPorTelefone(telefone: string, aPartirDeIso: string): Promise<Agendamento[]>;
+  listAgendamentosPorTelefone(telefone: string): Promise<Agendamento[]>;
   getAgendamentoById(id: number): Promise<Agendamento | null>;
   createAgendamento(input: NovoAgendamentoInput): Promise<Agendamento>;
   updateAgendamento(id: number, patch: AtualizarAgendamentoInput): Promise<Agendamento | null>;
+  cancelarSerieFutura(serieId: string, aPartirDeIso: string): Promise<number>;
   listAgendamentosParaLembrete(inicioIso: string, fimIso: string): Promise<Agendamento[]>;
   marcarLembreteEnviado(id: number, enviadoEmIso: string): Promise<void>;
+
+  // Clientes
+  listClientesComResumo(nowIso: string, busca?: string): Promise<ClienteResumo[]>;
+  getClienteById(id: number): Promise<Cliente | null>;
+  getClienteByTelefone(telefone: string): Promise<Cliente | null>;
+  upsertClienteByTelefone(telefone: string, nome: string): Promise<Cliente>;
+  updateCliente(
+    id: number,
+    patch: { nome?: string; telefone?: string },
+    nowIso: string
+  ): Promise<Cliente | null>;
 
   // Bloqueios
   listBloqueiosRange(inicioIso: string, fimIso: string): Promise<Bloqueio[]>;

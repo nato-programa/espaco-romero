@@ -2,6 +2,7 @@ import {
   Agendamento,
   Bloqueio,
   Configuracoes,
+  Servico,
   SlotDisponivel,
 } from "./types.ts";
 
@@ -506,4 +507,358 @@ export function buildUpcomingCalendarCheatSheet(nowMs = Date.now()): string {
     lines.push(`- ${p.date} (${p.dateBR}): ${p.weekdayName}${label}`);
   }
   return lines.join("\n");
+}
+
+/**
+ * Avalia conflitos de um intervalo específico, separando conflito real com outro
+ * agendamento (NUNCA permitido, nem com override) de restrições de bloqueio/almoço/horário
+ * (permitidas exclusivamente para a administradora com confirmação de override).
+ */
+export function inspectIntervalConflicts(opts: {
+  dateStr: string;
+  startTimeStr: string;
+  duracaoMinutos: number;
+  config: Configuracoes;
+  agendamentos: Agendamento[];
+  bloqueios: Bloqueio[];
+  excludeAgendamentoId?: number;
+}): {
+  inicioIso: string;
+  fimIso: string;
+  conflitoAgendamento: Agendamento | null;
+  motivosBloqueio: string[];
+} {
+  const {
+    dateStr,
+    startTimeStr,
+    duracaoMinutos,
+    config,
+    agendamentos,
+    bloqueios,
+    excludeAgendamentoId,
+  } = opts;
+
+  const startMs = saoPauloLocalToMs(dateStr, startTimeStr);
+  const endMs = startMs + duracaoMinutos * 60 * 1000;
+  const startParts = toSaoPauloParts(startMs);
+  const endParts = toSaoPauloParts(endMs);
+
+  let conflitoAgendamento: Agendamento | null = null;
+  for (const ag of agendamentos) {
+    if (ag.status !== "confirmado") continue;
+    if (excludeAgendamentoId !== undefined && ag.id === excludeAgendamentoId) continue;
+    const aStart = Date.parse(ag.inicio);
+    const aEnd = Date.parse(ag.fim);
+    if (startMs < aEnd && endMs > aStart) {
+      conflitoAgendamento = ag;
+      break;
+    }
+  }
+
+  const motivosBloqueio: string[] = [];
+
+  if (!config.dias_funcionamento.includes(startParts.weekday)) {
+    motivosBloqueio.push(`dia fora do funcionamento (${startParts.weekdayName})`);
+  }
+
+  const dayOpenMs = saoPauloLocalToMs(dateStr, config.horario_inicio);
+  const dayCloseMs = saoPauloLocalToMs(dateStr, config.horario_fim);
+  if (startMs < dayOpenMs || endMs > dayCloseMs) {
+    motivosBloqueio.push(
+      `fora do horário de funcionamento (${startParts.time}–${endParts.time}, expediente ${config.horario_inicio}–${config.horario_fim})`
+    );
+  }
+
+  if (
+    config.almoco_ativo &&
+    isValidTimeHM(config.almoco_inicio) &&
+    isValidTimeHM(config.almoco_fim)
+  ) {
+    const lunchStartMs = saoPauloLocalToMs(dateStr, config.almoco_inicio);
+    const lunchEndMs = saoPauloLocalToMs(dateStr, config.almoco_fim);
+    if (startMs < lunchEndMs && endMs > lunchStartMs) {
+      motivosBloqueio.push(`horário de almoço (${config.almoco_inicio}–${config.almoco_fim})`);
+    }
+  }
+
+  for (const bl of bloqueios) {
+    const bStart = Date.parse(bl.inicio);
+    const bEnd = Date.parse(bl.fim);
+    if (startMs < bEnd && endMs > bStart) {
+      motivosBloqueio.push(`bloqueio: ${bl.motivo}`);
+    }
+  }
+
+  return {
+    inicioIso: new Date(startMs).toISOString(),
+    fimIso: new Date(endMs).toISOString(),
+    conflitoAgendamento,
+    motivosBloqueio,
+  };
+}
+
+export interface SessionSegment {
+  servico: Servico;
+  inicioIso: string;
+  fimIso: string;
+  horarioInicio: string;
+  horarioFim: string;
+}
+
+/**
+ * Monta e valida uma sessão com 1 ou mais procedimentos consecutivos sem intervalo.
+ */
+export function buildAndValidateSession(opts: {
+  dateStr: string;
+  startTimeStr: string;
+  servicos: Servico[];
+  config: Configuracoes;
+  agendamentos: Agendamento[];
+  bloqueios: Bloqueio[];
+  nowMs?: number;
+  allowPastSlots?: boolean;
+  excludeAgendamentoId?: number;
+}): {
+  segments: SessionSegment[];
+  duracaoTotalMinutos: number;
+  precoTotalCentavos: number;
+  conflitoAgendamento: Agendamento | null;
+  motivosBloqueio: string[];
+  motivoPassado: string | null;
+} {
+  const {
+    dateStr,
+    startTimeStr,
+    servicos,
+    config,
+    agendamentos,
+    bloqueios,
+    nowMs = Date.now(),
+    allowPastSlots = false,
+    excludeAgendamentoId,
+  } = opts;
+
+  let cursorMs = saoPauloLocalToMs(dateStr, startTimeStr);
+  const motivoPassado =
+    !allowPastSlots && cursorMs <= nowMs ? "Este horário já passou." : null;
+
+  const segments: SessionSegment[] = [];
+  let duracaoTotalMinutos = 0;
+  let precoTotalCentavos = 0;
+  let conflitoAgendamento: Agendamento | null = null;
+  const motivosSet = new Set<string>();
+
+  for (const srv of servicos) {
+    const segStartParts = toSaoPauloParts(cursorMs);
+    const res = inspectIntervalConflicts({
+      dateStr: segStartParts.date,
+      startTimeStr: segStartParts.time,
+      duracaoMinutos: srv.duracao_minutos,
+      config,
+      agendamentos,
+      bloqueios,
+      excludeAgendamentoId,
+    });
+    if (res.conflitoAgendamento && !conflitoAgendamento) {
+      conflitoAgendamento = res.conflitoAgendamento;
+    }
+    for (const m of res.motivosBloqueio) motivosSet.add(m);
+
+    const segEndMs = cursorMs + srv.duracao_minutos * 60 * 1000;
+    const segEndParts = toSaoPauloParts(segEndMs);
+    segments.push({
+      servico: srv,
+      inicioIso: new Date(cursorMs).toISOString(),
+      fimIso: new Date(segEndMs).toISOString(),
+      horarioInicio: segStartParts.time,
+      horarioFim: segEndParts.time,
+    });
+
+    duracaoTotalMinutos += srv.duracao_minutos;
+    precoTotalCentavos += srv.preco_centavos;
+    cursorMs = segEndMs;
+  }
+
+  return {
+    segments,
+    duracaoTotalMinutos,
+    precoTotalCentavos,
+    conflitoAgendamento,
+    motivosBloqueio: Array.from(motivosSet),
+    motivoPassado,
+  };
+}
+
+/**
+ * Retorna apenas os serviços ativos que cabem IMEDIATAMENTE a partir de `startAfterTimeStr`
+ * em `dateStr`, sem invadir outro agendamento, bloqueio, almoço ou fechamento.
+ */
+export function computeNextSessionServices(opts: {
+  dateStr: string;
+  startAfterTimeStr: string;
+  servicosAtivos: Servico[];
+  config: Configuracoes;
+  agendamentos: Agendamento[];
+  bloqueios: Bloqueio[];
+  nowMs?: number;
+}): Array<Servico & { horario_inicio: string; horario_fim: string }> {
+  const {
+    dateStr,
+    startAfterTimeStr,
+    servicosAtivos,
+    config,
+    agendamentos,
+    bloqueios,
+    nowMs = Date.now(),
+  } = opts;
+
+  const disponiveis: Array<Servico & { horario_inicio: string; horario_fim: string }> = [];
+
+  for (const srv of servicosAtivos) {
+    if (!srv.ativo) continue;
+    const check = isExactSlotAvailable({
+      dateStr,
+      timeStr: startAfterTimeStr,
+      duracaoMinutos: srv.duracao_minutos,
+      config,
+      agendamentos,
+      bloqueios,
+      nowMs,
+    });
+    if (check.available && check.slot) {
+      disponiveis.push({
+        ...srv,
+        horario_inicio: check.slot.horario,
+        horario_fim: check.slot.horario_fim,
+      });
+    }
+  }
+
+  return disponiveis;
+}
+
+export type FrequenciaRecorrente = "semanal" | "quinzenal";
+
+export interface OcorrenciaRecorrentePreview {
+  data: string; // YYYY-MM-DD
+  data_br: string;
+  dia_semana: string;
+  horario: string;
+  horario_fim: string;
+  inicio_iso: string;
+  fim_iso: string;
+  status: "livre" | "pulada";
+  motivo_pulada?: string;
+  usa_override?: boolean;
+}
+
+/**
+ * Gera a lista de datas de uma série semanal (+7d) ou quinzenal (+14d) e valida
+ * cada ocorrência contra agendamentos existentes (nunca sobrescreve) e bloqueios.
+ */
+export function generateRecurringPreview(opts: {
+  dataInicio: string; // YYYY-MM-DD
+  dataFim?: string; // YYYY-MM-DD opcional
+  numOcorrencias?: number; // opcional
+  diaSemana: number; // 0..6
+  horario: string; // HH:MM
+  frequencia: FrequenciaRecorrente;
+  duracaoMinutos: number;
+  config: Configuracoes;
+  agendamentos: Agendamento[];
+  bloqueios: Bloqueio[];
+  overrideBloqueio?: boolean;
+}): OcorrenciaRecorrentePreview[] {
+  const {
+    dataInicio,
+    dataFim,
+    numOcorrencias,
+    diaSemana,
+    horario,
+    frequencia,
+    duracaoMinutos,
+    config,
+    agendamentos,
+    bloqueios,
+    overrideBloqueio = false,
+  } = opts;
+
+  if (!isValidDateYMD(dataInicio) || !isValidTimeHM(horario)) return [];
+  if (diaSemana < 0 || diaSemana > 6) return [];
+
+  // Encontra a primeira data >= dataInicio que cai em `diaSemana`
+  const startWd = toSaoPauloParts(saoPauloLocalToMs(dataInicio, "12:00")).weekday;
+  const deltaDays = (diaSemana - startWd + 7) % 7;
+  let currentDate = addDaysYMD(dataInicio, deltaDays);
+
+  const stepDays = frequencia === "quinzenal" ? 14 : 7;
+  const maxCount = numOcorrencias
+    ? Math.min(Math.max(1, numOcorrencias), 52)
+    : 52;
+  const hasEndDate = Boolean(dataFim && isValidDateYMD(dataFim));
+
+  const dates: string[] = [];
+  while (dates.length < maxCount) {
+    if (hasEndDate && currentDate > dataFim!) break;
+    dates.push(currentDate);
+    currentDate = addDaysYMD(currentDate, stepDays);
+  }
+
+  return dates.map((d) => {
+    const startMs = saoPauloLocalToMs(d, horario);
+    const endMs = startMs + duracaoMinutos * 60 * 1000;
+    const pIni = toSaoPauloParts(startMs);
+    const pFim = toSaoPauloParts(endMs);
+
+    const check = inspectIntervalConflicts({
+      dateStr: d,
+      startTimeStr: horario,
+      duracaoMinutos,
+      config,
+      agendamentos,
+      bloqueios,
+    });
+
+    if (check.conflitoAgendamento) {
+      const cIni = toSaoPauloParts(check.conflitoAgendamento.inicio).time;
+      const cFim = toSaoPauloParts(check.conflitoAgendamento.fim).time;
+      return {
+        data: pIni.date,
+        data_br: pIni.dateBR,
+        dia_semana: pIni.weekdayName,
+        horario: pIni.time,
+        horario_fim: pFim.time,
+        inicio_iso: check.inicioIso,
+        fim_iso: check.fimIso,
+        status: "pulada",
+        motivo_pulada: `Horário ocupado por ${check.conflitoAgendamento.cliente_nome} (${cIni}–${cFim})`,
+      };
+    }
+
+    if (check.motivosBloqueio.length > 0 && !overrideBloqueio) {
+      return {
+        data: pIni.date,
+        data_br: pIni.dateBR,
+        dia_semana: pIni.weekdayName,
+        horario: pIni.time,
+        horario_fim: pFim.time,
+        inicio_iso: check.inicioIso,
+        fim_iso: check.fimIso,
+        status: "pulada",
+        motivo_pulada: `Bloqueado (${check.motivosBloqueio.join(", ")})`,
+      };
+    }
+
+    return {
+      data: pIni.date,
+      data_br: pIni.dateBR,
+      dia_semana: pIni.weekdayName,
+      horario: pIni.time,
+      horario_fim: pFim.time,
+      inicio_iso: check.inicioIso,
+      fim_iso: check.fimIso,
+      status: "livre",
+      usa_override: check.motivosBloqueio.length > 0 && overrideBloqueio,
+    };
+  });
 }

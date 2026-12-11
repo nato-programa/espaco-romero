@@ -3,8 +3,11 @@ import {
   Agendamento,
   AtualizarAgendamentoInput,
   Bloqueio,
+  Cliente,
+  ClienteResumo,
   Configuracoes,
   ConversaWhatsapp,
+  FiltroAgendamentos,
   MensagemHistorico,
   NovoAgendamentoInput,
   Repository,
@@ -38,12 +41,14 @@ export class InMemoryRepository implements Repository {
   };
 
   private agendamentos: Agendamento[] = [];
+  private clientes: Cliente[] = [];
   private bloqueios: Bloqueio[] = [];
   private conversas = new Map<string, ConversaWhatsapp>();
   private webhooks = new Set<string>();
 
   private nextServicoId = 8;
   private nextAgendamentoId = 1;
+  private nextClienteId = 1;
   private nextBloqueioId = 1;
 
   private hydrateAgendamento(ag: Agendamento): Agendamento {
@@ -125,6 +130,59 @@ export class InMemoryRepository implements Repository {
       .map((a) => this.hydrateAgendamento(a));
   }
 
+  async listAllAgendamentos(filtro?: FiltroAgendamentos): Promise<Agendamento[]> {
+    const all = [...this.agendamentos]
+      .sort((a, b) => Date.parse(a.inicio) - Date.parse(b.inicio))
+      .map((a) => this.hydrateAgendamento(a));
+
+    if (!filtro) return all;
+    const nowMs = Date.parse(filtro.nowIso || new Date().toISOString());
+    const startMs = filtro.dataInicioIso ? Date.parse(filtro.dataInicioIso) : null;
+    const endMs = filtro.dataFimIso ? Date.parse(filtro.dataFimIso) : null;
+    const termo = (filtro.cliente ?? "").trim().toLowerCase();
+    const termoDigits = termo.replace(/\D+/g, "");
+    const variants =
+      termoDigits.length >= 8 ? new Set(phoneMatchVariants(termoDigits)) : null;
+
+    return all.filter((a) => {
+      const iniMs = Date.parse(a.inicio);
+      const fimMs = Date.parse(a.fim);
+      if (startMs !== null && fimMs <= startMs) return false;
+      if (endMs !== null && iniMs >= endMs) return false;
+      if (filtro.servicoId !== undefined && a.servico_id !== filtro.servicoId) {
+        return false;
+      }
+      if (filtro.status && filtro.status !== "todos") {
+        if (filtro.status === "realizado" || filtro.status === "concluido") {
+          if (a.status !== "concluido") return false;
+        } else if (filtro.status === "pendente") {
+          if (a.status !== "confirmado" || iniMs < nowMs) return false;
+        } else if (a.status !== filtro.status) {
+          return false;
+        }
+      }
+      if (termo) {
+        const matchNome = a.cliente_nome.toLowerCase().includes(termo);
+        const normTel = normalizePhone(a.cliente_telefone);
+        const matchTel =
+          termoDigits.length > 0 &&
+          (a.cliente_telefone.includes(termoDigits) ||
+            normTel.includes(termoDigits) ||
+            Boolean(variants && variants.has(normTel)));
+        if (!matchNome && !matchTel) return false;
+      }
+      return true;
+    });
+  }
+
+  async listAgendamentosPorTelefone(telefone: string): Promise<Agendamento[]> {
+    const variants = new Set(phoneMatchVariants(telefone));
+    return this.agendamentos
+      .filter((a) => variants.has(a.cliente_telefone))
+      .sort((a, b) => Date.parse(b.inicio) - Date.parse(a.inicio))
+      .map((a) => this.hydrateAgendamento(a));
+  }
+
   async listAgendamentosAtivosPorTelefone(
     telefone: string,
     aPartirDeIso: string
@@ -175,9 +233,89 @@ export class InMemoryRepository implements Repository {
       ia_ativa: input.ia_ativa ?? true,
       lembrete_enviado_em: null,
       criado_em: new Date().toISOString(),
+      sessao_id: input.sessao_id ?? null,
+      serie_id: input.serie_id ?? null,
+      override_bloqueio: Boolean(input.override_bloqueio ?? false),
+    };
+    this.agendamentos.push(created);
+
+    if (tel && tel !== "00000000000" && created.cliente_nome) {
+      await this.upsertClienteByTelefone(tel, created.cliente_nome);
+    }
+
+    return this.hydrateAgendamento(created);
+  }
+
+  /**
+   * Utilitário de teste que insere um agendamento legado (antes da tabela clientes existir)
+   * para testar a migração aditiva de clientes exatamente como no banco Neon.
+   */
+  seedLegacyAgendamentoForMigrationTest(input: NovoAgendamentoInput): Agendamento {
+    const tel = normalizePhone(input.cliente_telefone);
+    const created: Agendamento = {
+      id: this.nextAgendamentoId++,
+      cliente_nome: input.cliente_nome.trim(),
+      cliente_telefone: tel,
+      servico_id: input.servico_id,
+      inicio: new Date(Date.parse(input.inicio)).toISOString(),
+      fim: new Date(Date.parse(input.fim)).toISOString(),
+      status: input.status ?? "confirmado",
+      origem: input.origem,
+      ia_ativa: input.ia_ativa ?? true,
+      lembrete_enviado_em: null,
+      criado_em: new Date().toISOString(),
+      sessao_id: input.sessao_id ?? null,
+      serie_id: input.serie_id ?? null,
+      override_bloqueio: Boolean(input.override_bloqueio ?? false),
     };
     this.agendamentos.push(created);
     return this.hydrateAgendamento(created);
+  }
+
+  /**
+   * Replica exatamente a lógica SQL de migração de clientes (`MODE()` por telefone,
+   * preferindo nome mais completo de conversas_whatsapp, nunca fundindo por nome).
+   */
+  async backfillClientesFromAgendamentos(): Promise<number> {
+    const porTelefone = new Map<string, string[]>();
+    for (const a of this.agendamentos) {
+      if (!a.cliente_telefone.trim()) continue;
+      const list = porTelefone.get(a.cliente_telefone) ?? [];
+      list.push(a.cliente_nome.trim());
+      porTelefone.set(a.cliente_telefone, list);
+    }
+
+    let criados = 0;
+    for (const [tel, nomes] of porTelefone.entries()) {
+      const existing = await this.getClienteByTelefone(tel);
+      if (existing) continue;
+
+      // MODE() WITHIN GROUP (ORDER BY nome)
+      const counts = new Map<string, number>();
+      for (const n of nomes) counts.set(n, (counts.get(n) ?? 0) + 1);
+      const sorted = Array.from(counts.entries()).sort(
+        (a, b) => b[1] - a[1] || a[0].localeCompare(b[0])
+      );
+      let nomeEscolhido = sorted[0][0];
+
+      const conv = this.conversas.get(tel);
+      if (
+        conv?.cliente_nome &&
+        conv.cliente_nome.trim().length > nomeEscolhido.length
+      ) {
+        nomeEscolhido = conv.cliente_nome.trim();
+      }
+
+      this.clientes.push({
+        id: this.nextClienteId++,
+        nome: nomeEscolhido,
+        telefone: tel,
+        criado_em: new Date().toISOString(),
+        atualizado_em: new Date().toISOString(),
+      });
+      criados++;
+    }
+    return criados;
   }
 
   async updateAgendamento(
@@ -228,6 +366,12 @@ export class InMemoryRepository implements Repository {
           : patch.inicio && patch.inicio !== current.inicio
           ? null
           : current.lembrete_enviado_em,
+      sessao_id: patch.sessao_id !== undefined ? patch.sessao_id : current.sessao_id,
+      serie_id: patch.serie_id !== undefined ? patch.serie_id : current.serie_id,
+      override_bloqueio:
+        patch.override_bloqueio !== undefined
+          ? patch.override_bloqueio
+          : current.override_bloqueio,
     };
 
     this.agendamentos[idx] = updated;
@@ -241,6 +385,165 @@ export class InMemoryRepository implements Repository {
     }
 
     return this.hydrateAgendamento(updated);
+  }
+
+  async cancelarSerieFutura(serieId: string, aPartirDeIso: string): Promise<number> {
+    const minMs = Date.parse(aPartirDeIso);
+    let cancelados = 0;
+    for (const a of this.agendamentos) {
+      if (
+        a.serie_id === serieId &&
+        a.status === "confirmado" &&
+        Date.parse(a.inicio) > minMs
+      ) {
+        a.status = "cancelado";
+        cancelados++;
+      }
+    }
+    return cancelados;
+  }
+
+  async listClientesComResumo(nowIso: string, busca?: string): Promise<ClienteResumo[]> {
+    const nowMs = Date.parse(nowIso);
+    const termo = (busca ?? "").trim().toLowerCase();
+    const termoDigits = termo.replace(/\D+/g, "");
+    const allAgs = this.agendamentos.map((a) => this.hydrateAgendamento(a));
+
+    const resumos: ClienteResumo[] = [];
+    for (const c of this.clientes) {
+      if (termo) {
+        const matchNome = c.nome.toLowerCase().includes(termo);
+        const matchTel = termoDigits.length > 0 && c.telefone.includes(termoDigits);
+        if (!matchNome && !matchTel) continue;
+      }
+
+      const variants = new Set(phoneMatchVariants(c.telefone));
+      variants.add(c.telefone);
+
+      let ultimoAtendimento: string | null = null;
+      let proximoAgendamento: string | null = null;
+      let totalAtendimentos = 0;
+      let totalRealizados = 0;
+      let totalGastoCentavos = 0;
+
+      for (const a of allAgs) {
+        if (!variants.has(a.cliente_telefone)) continue;
+        if (a.status === "cancelado") continue;
+
+        totalAtendimentos++;
+        const iniMs = Date.parse(a.inicio);
+        const fimMs = Date.parse(a.fim);
+        const realizado = a.status === "concluido" || (a.status === "confirmado" && fimMs <= nowMs);
+
+        if (realizado) {
+          totalRealizados++;
+          totalGastoCentavos += Number(a.preco_centavos ?? 0);
+          if (!ultimoAtendimento || iniMs > Date.parse(ultimoAtendimento)) {
+            ultimoAtendimento = a.inicio;
+          }
+        } else if (a.status === "confirmado" && iniMs > nowMs) {
+          if (!proximoAgendamento || iniMs < Date.parse(proximoAgendamento)) {
+            proximoAgendamento = a.inicio;
+          }
+        }
+      }
+
+      resumos.push({
+        ...c,
+        ultimo_atendimento: ultimoAtendimento,
+        proximo_agendamento: proximoAgendamento,
+        total_atendimentos: totalAtendimentos,
+        total_realizados: totalRealizados,
+        total_gasto_centavos: totalGastoCentavos,
+      });
+    }
+
+    return resumos.sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"));
+  }
+
+  async getClienteById(id: number): Promise<Cliente | null> {
+    const found = this.clientes.find((c) => c.id === id);
+    return found ? { ...found } : null;
+  }
+
+  async getClienteByTelefone(telefone: string): Promise<Cliente | null> {
+    const variants = new Set(phoneMatchVariants(telefone));
+    const found = this.clientes.find((c) => variants.has(c.telefone));
+    return found ? { ...found } : null;
+  }
+
+  async upsertClienteByTelefone(telefone: string, nome: string): Promise<Cliente> {
+    const norm = normalizePhone(telefone);
+    const nomeLimpo = nome.trim();
+    const existente = await this.getClienteByTelefone(norm);
+    if (existente) {
+      const stored = this.clientes.find((c) => c.id === existente.id)!;
+      if (nomeLimpo && (!stored.nome || stored.nome.length < 2)) {
+        stored.nome = nomeLimpo;
+        stored.atualizado_em = new Date().toISOString();
+      }
+      return { ...stored };
+    }
+
+    const created: Cliente = {
+      id: this.nextClienteId++,
+      nome: nomeLimpo || "Cliente",
+      telefone: norm,
+      criado_em: new Date().toISOString(),
+      atualizado_em: new Date().toISOString(),
+    };
+    this.clientes.push(created);
+    return { ...created };
+  }
+
+  async updateCliente(
+    id: number,
+    patch: { nome?: string; telefone?: string },
+    nowIso: string
+  ): Promise<Cliente | null> {
+    const idx = this.clientes.findIndex((c) => c.id === id);
+    if (idx === -1) return null;
+    const atual = this.clientes[idx];
+    const novoNome = patch.nome !== undefined ? patch.nome.trim() : atual.nome;
+    const novoTel =
+      patch.telefone !== undefined
+        ? normalizePhone(patch.telefone)
+        : atual.telefone;
+
+    if (!novoNome || !novoTel) {
+      throw new Error("Nome e telefone são obrigatórios.");
+    }
+
+    if (novoTel !== atual.telefone) {
+      const outro = await this.getClienteByTelefone(novoTel);
+      if (outro && outro.id !== id) {
+        throw new Error("Já existe outro cliente cadastrado com esse telefone.");
+      }
+    }
+
+    const oldVariants = new Set(phoneMatchVariants(atual.telefone));
+    const nowMs = Date.parse(nowIso);
+
+    this.clientes[idx] = {
+      ...atual,
+      nome: novoNome,
+      telefone: novoTel,
+      atualizado_em: new Date().toISOString(),
+    };
+
+    // Atualiza apenas agendamentos futuros, preservando histórico passado
+    for (const a of this.agendamentos) {
+      if (
+        oldVariants.has(a.cliente_telefone) &&
+        a.status === "confirmado" &&
+        Date.parse(a.inicio) >= nowMs
+      ) {
+        a.cliente_nome = novoNome;
+        a.cliente_telefone = novoTel;
+      }
+    }
+
+    return { ...this.clientes[idx] };
   }
 
   async listAgendamentosParaLembrete(

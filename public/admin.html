@@ -63,6 +63,8 @@
       <!-- Navegação de Abas -->
       <nav class="tabs-nav">
         <button type="button" class="tab-btn active" data-tab="tab-agenda">Agenda</button>
+        <button type="button" class="tab-btn" data-tab="tab-todos">Todos os agendamentos</button>
+        <button type="button" class="tab-btn" data-tab="tab-clientes">Clientes</button>
         <button type="button" class="tab-btn" data-tab="tab-bloqueios">Bloqueios &amp; Horários</button>
         <button type="button" class="tab-btn" data-tab="tab-servicos">Serviços</button>
         <button type="button" class="tab-btn" data-tab="tab-assistente">Assistente WhatsApp</button>
@@ -84,6 +86,9 @@
               <button type="button" id="btn-send-reminders" class="btn btn-outline btn-sm">
                 Enviar lembretes de amanhã
               </button>
+              <button type="button" id="btn-new-recurring" class="btn btn-outline btn-sm">
+                + Recorrente
+              </button>
               <button type="button" id="btn-new-appointment" class="btn btn-primary btn-sm">
                 + Novo agendamento
               </button>
@@ -92,6 +97,84 @@
 
           <h3 id="agenda-period-label" style="font-size: 1rem; margin-bottom: 12px; color: var(--text-muted);"></h3>
           <div id="agenda-list"></div>
+        </div>
+      </section>
+
+      <!-- ABA 1B: TODOS OS AGENDAMENTOS -->
+      <section id="tab-todos" class="tab-panel hidden">
+        <div class="card">
+          <div class="toolbar">
+            <h2 class="section-title">Todos os Agendamentos</h2>
+            <div class="toolbar-group">
+              <button type="button" id="btn-todos-new-recurring" class="btn btn-outline btn-sm">
+                + Recorrente
+              </button>
+              <button type="button" id="btn-todos-new-ag" class="btn btn-primary btn-sm">
+                + Novo agendamento
+              </button>
+            </div>
+          </div>
+
+          <form id="form-filtro-todos" class="filters-grid">
+            <div class="field" style="margin-bottom: 0;">
+              <label for="todos-cliente">Buscar cliente (nome ou tel.)</label>
+              <input type="text" id="todos-cliente" placeholder="Ex: Maria ou 1499..." />
+            </div>
+            <div class="field" style="margin-bottom: 0;">
+              <label for="todos-data-inicio">De</label>
+              <input type="date" id="todos-data-inicio" />
+            </div>
+            <div class="field" style="margin-bottom: 0;">
+              <label for="todos-data-fim">Até</label>
+              <input type="date" id="todos-data-fim" />
+            </div>
+            <div class="field" style="margin-bottom: 0;">
+              <label for="todos-servico">Serviço</label>
+              <select id="todos-servico">
+                <option value="">Todos os serviços</option>
+              </select>
+            </div>
+            <div class="field" style="margin-bottom: 0;">
+              <label for="todos-status">Status</label>
+              <select id="todos-status">
+                <option value="todos">Todos</option>
+                <option value="confirmado">Confirmado</option>
+                <option value="pendente">Pendente (futuros)</option>
+                <option value="realizado">Realizado / Concluído</option>
+                <option value="cancelado">Cancelado</option>
+              </select>
+            </div>
+            <div class="toolbar-group" style="padding-bottom: 2px;">
+              <button type="submit" class="btn btn-primary btn-sm">Filtrar</button>
+              <button type="button" id="btn-todos-limpar" class="btn btn-outline btn-sm">Limpar</button>
+            </div>
+          </form>
+
+          <div id="todos-count" style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 10px;"></div>
+          <div id="todos-list"></div>
+        </div>
+      </section>
+
+      <!-- ABA 1C: CLIENTES -->
+      <section id="tab-clientes" class="tab-panel hidden">
+        <div class="card">
+          <div class="toolbar">
+            <h2 class="section-title">Clientes</h2>
+            <div class="toolbar-group" style="flex: 1; justify-content: flex-end; max-width: 460px;">
+              <input
+                type="text"
+                id="clientes-busca"
+                placeholder="Buscar por nome ou telefone..."
+                style="max-width: 280px;"
+              />
+              <button type="button" id="btn-clientes-recorrente" class="btn btn-outline btn-sm">
+                + Recorrente
+              </button>
+            </div>
+          </div>
+
+          <div id="clientes-count" style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 10px;"></div>
+          <div id="clientes-list"></div>
         </div>
       </section>
 
@@ -269,9 +352,19 @@
           <input type="tel" id="ag-cliente-telefone" required />
         </div>
         <div class="field">
-          <label for="ag-servico">Serviço</label>
+          <label for="ag-servico">Serviço principal</label>
           <select id="ag-servico" required></select>
         </div>
+
+        <div id="ag-extra-procs-container" class="extra-proc-box hidden">
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
+            <span style="font-size: 0.85rem; font-weight: 600;">Mais procedimentos nessa visita (sessão)</span>
+            <button type="button" id="btn-ag-add-proc" class="btn btn-outline btn-sm">+ Adicionar procedimento</button>
+          </div>
+          <div id="ag-extra-procs-list"></div>
+          <div id="ag-session-preview" style="font-size: 0.82rem; color: var(--text-muted); margin-top: 8px;"></div>
+        </div>
+
         <div class="form-grid">
           <div class="field">
             <label for="ag-data">Data</label>
@@ -300,9 +393,135 @@
           </div>
         </div>
 
+        <div id="ag-serie-actions" class="hidden" style="margin-bottom: 10px;">
+          <button type="button" id="btn-ag-cancelar-serie" class="btn btn-danger btn-sm">
+            Cancelar ocorrências futuras desta série
+          </button>
+        </div>
+
         <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px;">
           <button type="button" id="btn-close-ag-modal" class="btn btn-outline">Fechar</button>
           <button type="submit" class="btn btn-primary">Salvar</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal Ficha do Cliente -->
+  <div id="modal-cliente" class="modal-backdrop hidden">
+    <div class="modal-card wide">
+      <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 12px;">
+        <h2 id="modal-cli-title" class="section-title">Ficha da Cliente</h2>
+        <button type="button" id="btn-close-cli-modal" class="btn btn-outline btn-sm">Fechar</button>
+      </div>
+
+      <div id="cli-ficha-metrics" class="summary-box"></div>
+
+      <form id="form-editar-cliente" style="margin-bottom: 14px;">
+        <input type="hidden" id="cli-edit-id" />
+        <div class="form-grid">
+          <div class="field" style="margin-bottom: 8px;">
+            <label for="cli-edit-nome">Nome</label>
+            <input type="text" id="cli-edit-nome" required minlength="2" />
+          </div>
+          <div class="field" style="margin-bottom: 8px;">
+            <label for="cli-edit-telefone">Telefone / WhatsApp</label>
+            <input type="tel" id="cli-edit-telefone" required />
+          </div>
+        </div>
+        <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
+          <span style="font-size: 0.78rem; color: var(--text-muted);">
+            Alterações atualizam os agendamentos futuros sem apagar o histórico.
+          </span>
+          <button type="submit" class="btn btn-primary btn-sm">Salvar dados</button>
+        </div>
+      </form>
+
+      <div class="toolbar-group" style="margin-bottom: 14px;">
+        <button type="button" id="btn-cli-novo-ag" class="btn btn-primary btn-sm">+ Novo agendamento</button>
+        <button type="button" id="btn-cli-recorrente" class="btn btn-outline btn-sm">+ Agendamento recorrente</button>
+      </div>
+
+      <h3 style="font-size: 0.94rem; margin-bottom: 8px;">Histórico completo de agendamentos</h3>
+      <div id="cli-ficha-historico"></div>
+    </div>
+  </div>
+
+  <!-- Modal de Agendamento Recorrente -->
+  <div id="modal-recorrente" class="modal-backdrop hidden">
+    <div class="modal-card wide">
+      <h2 class="section-title" style="margin-bottom: 12px;">Novo Agendamento Recorrente</h2>
+      <form id="form-modal-recorrente">
+        <div class="field">
+          <label for="rec-cliente">Cliente cadastrado</label>
+          <select id="rec-cliente" required></select>
+        </div>
+        <div class="field">
+          <label for="rec-servico">Serviço</label>
+          <select id="rec-servico" required></select>
+        </div>
+        <div class="form-grid">
+          <div class="field">
+            <label for="rec-dia-semana">Dia da semana</label>
+            <select id="rec-dia-semana" required>
+              <option value="0">Domingo</option>
+              <option value="1">Segunda-feira</option>
+              <option value="2">Terça-feira</option>
+              <option value="3">Quarta-feira</option>
+              <option value="4">Quinta-feira</option>
+              <option value="5" selected>Sexta-feira</option>
+              <option value="6">Sábado</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="rec-horario">Horário</label>
+            <input type="time" id="rec-horario" value="14:00" required />
+          </div>
+        </div>
+        <div class="form-grid">
+          <div class="field">
+            <label for="rec-frequencia">Frequência</label>
+            <select id="rec-frequencia">
+              <option value="semanal">Semanal (toda semana)</option>
+              <option value="quinzenal">Quinzenal (semana sim, semana não)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="rec-data-inicio">Data de início</label>
+            <input type="date" id="rec-data-inicio" required />
+          </div>
+        </div>
+        <div class="form-grid">
+          <div class="field">
+            <label for="rec-num-ocorrencias">Nº de ocorrências (opcional se informar fim)</label>
+            <input type="number" id="rec-num-ocorrencias" min="1" max="52" value="4" />
+          </div>
+          <div class="field">
+            <label for="rec-data-fim">Ou data final (opcional)</label>
+            <input type="date" id="rec-data-fim" />
+          </div>
+        </div>
+        <div class="field" style="flex-direction: row; align-items: center; gap: 8px;">
+          <input type="checkbox" id="rec-override" style="width: auto;" />
+          <label for="rec-override" style="margin: 0; font-weight: 500;">
+            Permitir override de bloqueio/almoço/folga nesta série (nunca sobrescreve outro agendamento)
+          </label>
+        </div>
+
+        <div style="display: flex; gap: 8px; margin-bottom: 10px; flex-wrap: wrap;">
+          <button type="button" id="btn-rec-previa" class="btn btn-outline btn-sm">Ver prévia das datas</button>
+        </div>
+
+        <div id="rec-previa-box" class="hidden">
+          <div id="rec-previa-summary" style="font-size: 0.86rem; font-weight: 600; margin-bottom: 6px;"></div>
+          <div id="rec-previa-list" class="preview-list"></div>
+        </div>
+
+        <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px;">
+          <button type="button" id="btn-close-rec-modal" class="btn btn-outline">Fechar</button>
+          <button type="submit" id="btn-rec-confirmar" class="btn btn-primary" disabled>
+            Confirmar e criar série
+          </button>
         </div>
       </form>
     </div>
