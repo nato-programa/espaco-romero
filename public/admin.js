@@ -110,6 +110,7 @@ function logout() {
   elAdminApp.classList.add("hidden");
   elBtnLogout.classList.add("hidden");
   elLoginView.classList.remove("hidden");
+  document.body.classList.remove("is-logged", "sidebar-open");
 }
 
 elBtnLogout.addEventListener("click", logout);
@@ -139,6 +140,8 @@ async function enterAdmin() {
   elLoginView.classList.add("hidden");
   elAdminApp.classList.remove("hidden");
   elBtnLogout.classList.remove("hidden");
+  document.body.classList.add("is-logged");
+  syncSidebarToggleState();
 
   if (!state.dataRef) {
     state.dataRef = todaySaoPauloYMD();
@@ -149,15 +152,77 @@ async function enterAdmin() {
   await refreshAgendaBundle();
 }
 
-// Abas
-document.querySelectorAll(".tab-btn").forEach((btn) => {
+// Menu lateral: abrir/fechar (desktop: barra estreita/larga; celular: menu que desliza)
+const SIDEBAR_PREF_KEY = "espaco_romero_sidebar_fechada";
+const mqMobileLayout = window.matchMedia("(max-width: 900px)");
+const elSidebarToggle = document.getElementById("btn-sidebar-toggle");
+const elTopbarMenu = document.getElementById("btn-topbar-menu");
+const elSidebarScrim = document.getElementById("sidebar-scrim");
+
+try {
+  if (localStorage.getItem(SIDEBAR_PREF_KEY) === "1") {
+    document.body.classList.add("sidebar-collapsed");
+  }
+} catch {
+  /* preferência visual opcional */
+}
+
+function syncSidebarToggleState() {
+  const body = document.body;
+  const aberta = mqMobileLayout.matches
+    ? body.classList.contains("sidebar-open")
+    : !body.classList.contains("sidebar-collapsed");
+  elSidebarToggle.setAttribute("aria-expanded", String(aberta));
+  elTopbarMenu.setAttribute("aria-expanded", String(aberta));
+}
+
+function closeMobileSidebar() {
+  document.body.classList.remove("sidebar-open");
+  syncSidebarToggleState();
+}
+
+function toggleSidebar() {
+  const body = document.body;
+  if (mqMobileLayout.matches) {
+    body.classList.toggle("sidebar-open");
+  } else {
+    const fechada = body.classList.toggle("sidebar-collapsed");
+    try {
+      localStorage.setItem(SIDEBAR_PREF_KEY, fechada ? "1" : "0");
+    } catch {
+      /* preferência visual opcional */
+    }
+  }
+  syncSidebarToggleState();
+}
+
+elSidebarToggle.addEventListener("click", toggleSidebar);
+elTopbarMenu.addEventListener("click", toggleSidebar);
+elSidebarScrim.addEventListener("click", closeMobileSidebar);
+mqMobileLayout.addEventListener("change", () => {
+  document.body.classList.remove("sidebar-open");
+  syncSidebarToggleState();
+});
+document.addEventListener("keydown", (ev) => {
+  if (ev.key === "Escape" && document.body.classList.contains("sidebar-open")) {
+    closeMobileSidebar();
+  }
+});
+syncSidebarToggleState();
+
+// Navegação pelas 6 seções do menu lateral
+document.querySelectorAll(".side-item[data-tab]").forEach((btn) => {
   btn.addEventListener("click", async () => {
-    document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
+    document.querySelectorAll(".side-item[data-tab]").forEach((b) => b.classList.remove("active"));
     document.querySelectorAll(".tab-panel").forEach((p) => p.classList.add("hidden"));
     btn.classList.add("active");
     const tabId = btn.getAttribute("data-tab");
     state.activeTab = tabId;
     document.getElementById(tabId).classList.remove("hidden");
+
+    // No celular o menu fecha sozinho ao escolher uma seção
+    if (mqMobileLayout.matches) closeMobileSidebar();
+    window.scrollTo({ top: 0 });
 
     if (tabId === "tab-todos") await loadTodosAgendamentos();
     if (tabId === "tab-clientes") await loadClientes();
@@ -275,12 +340,18 @@ function renderPausedClientsAlert() {
   const list = document.getElementById("paused-clients-list");
   list.innerHTML = "";
 
+  // O aviso vive só dentro da seção Assistente WhatsApp; aqui apenas mostramos a lista ou o estado vazio
   if (!state.conversasPausadas || state.conversasPausadas.length === 0) {
-    box.classList.add("hidden");
+    box.classList.add("is-empty");
+    const empty = document.createElement("div");
+    empty.className = "empty-state";
+    empty.style.padding = "10px 6px";
+    empty.textContent = "Nenhum cliente com a IA pausada no momento.";
+    list.appendChild(empty);
     return;
   }
 
-  box.classList.remove("hidden");
+  box.classList.remove("is-empty");
   for (const c of state.conversasPausadas) {
     const row = document.createElement("div");
     row.style.display = "flex";

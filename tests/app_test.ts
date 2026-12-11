@@ -2906,3 +2906,62 @@ Deno.test("29. Ficha do cliente: anotações, data de nascimento e bloquear clie
 
 
 
+
+Deno.test("30. Painel (só visual): menu lateral com as 6 seções na ordem e aviso de IA pausada somente dentro de Assistente WhatsApp", async () => {
+  const readFileBytes = (Deno as unknown as { readFile(path: string): Promise<Uint8Array> }).readFile;
+  const html = new TextDecoder().decode(await readFileBytes("./public/admin.html"));
+
+  // Menu lateral com as mesmas 6 seções, na mesma ordem de antes
+  const navStart = html.indexOf('<nav class="sidebar-nav">');
+  const navEnd = html.indexOf("</nav>", navStart);
+  assert(navStart > -1 && navEnd > navStart, "Menu lateral (sidebar-nav) deve existir");
+  const navHtml = html.slice(navStart, navEnd);
+  const tabs = [...navHtml.matchAll(/data-tab="([^"]+)"/g)].map((m) => m[1]);
+  assertEquals(tabs, [
+    "tab-agenda",
+    "tab-todos",
+    "tab-clientes",
+    "tab-bloqueios",
+    "tab-servicos",
+    "tab-assistente",
+  ]);
+  assert(!html.includes("tabs-nav"), "Abas do topo antigas não devem existir mais");
+
+  // "Ver página pública" e "Sair" continuam no painel
+  assert(html.includes("Ver página pública"));
+  assert(html.includes('id="btn-logout"'));
+
+  // Ambas as notificações de IA (#ai-global-bar e #paused-clients-alert) ficam SOMENTE dentro da seção Assistente WhatsApp
+  const assistStart = html.indexOf('<section id="tab-assistente"');
+  const assistEnd = html.indexOf("</section>", assistStart);
+
+  const aiGlobalIdx = html.indexOf('id="ai-global-bar"');
+  assert(aiGlobalIdx > -1, "Barra de status geral da IA deve existir");
+  assertEquals(
+    html.indexOf('id="ai-global-bar"', aiGlobalIdx + 1),
+    -1,
+    "Barra de status geral da IA não pode estar duplicada"
+  );
+  assert(
+    aiGlobalIdx > assistStart && aiGlobalIdx < assistEnd,
+    "Barra 'Assistente IA ativa no WhatsApp' deve estar SOMENTE dentro da seção Assistente WhatsApp"
+  );
+  assert(html.includes('id="btn-toggle-global-ai"'));
+  assert(html.includes("Pausar IA Geral"));
+
+  const alertIdx = html.indexOf('id="paused-clients-alert"');
+  assert(alertIdx > -1, "Aviso de clientes com IA pausada deve existir");
+  assertEquals(
+    html.indexOf('id="paused-clients-alert"', alertIdx + 1),
+    -1,
+    "Aviso não pode estar duplicado"
+  );
+  assert(
+    alertIdx > assistStart && alertIdx < assistEnd,
+    "Aviso de IA pausada deve estar SOMENTE dentro da seção Assistente WhatsApp"
+  );
+
+  // Botões da lista de IA pausada continuam existindo (criados pelo painel)
+  const adminJs = new TextDecoder().decode(await readFileBytes("./public/admin.js"));
+  assert(adminJs.includes('"Abrir WhatsApp"') && adminJs.includes('"Reativar IA"'));
+});

@@ -524,31 +524,364 @@ textarea:focus {
   border: 1px solid #f1d1a3;
 }
 
-.tabs-nav {
+/* ==========================================================================
+   Menu lateral do painel (vinho/bordô + bege — Espaço Romero)
+   ========================================================================== */
+.app-shell {
   display: flex;
-  gap: 8px;
-  overflow-x: auto;
-  margin-bottom: 18px;
-  padding-bottom: 4px;
+  align-items: flex-start;
+  min-height: 100vh;
 }
 
-.tab-btn {
-  padding: 10px 16px;
-  border-radius: 999px;
-  border: 1.5px solid var(--border);
-  background: #fff;
-  font-family: inherit;
-  font-weight: 600;
-  font-size: 0.9rem;
-  color: var(--text-muted);
+.app-content {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Antes do login não existe menu lateral */
+.sidebar,
+.sidebar-scrim,
+.topbar-menu-btn {
+  display: none;
+}
+
+.header-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.side-ico {
+  width: 22px;
+  height: 22px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex-shrink: 0;
+}
+
+body.is-logged .sidebar {
+  display: flex;
+  flex-direction: column;
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  height: 100dvh;
+  width: 264px;
+  flex-shrink: 0;
+  background: linear-gradient(180deg, #3a2329 0%, #55293a 52%, #6d3142 100%);
+  color: #fff;
+  overflow-x: hidden;
+  overflow-y: auto;
+  z-index: 60;
+  box-shadow: 4px 0 24px rgba(43, 33, 35, 0.14);
+  transition: width 0.22s ease;
+}
+
+.sidebar-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 14px 12px;
+  min-height: 72px;
+}
+
+.sidebar-toggle,
+.topbar-menu-btn {
+  width: 44px;
+  height: 44px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.26);
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
   cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.sidebar-toggle {
+  display: inline-flex;
+}
+
+.sidebar-toggle:hover,
+.topbar-menu-btn:hover {
+  background: rgba(255, 255, 255, 0.24);
+}
+
+.sidebar-brand {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
   white-space: nowrap;
 }
 
-.tab-btn.active {
-  background: var(--primary);
-  border-color: var(--primary);
+.sidebar-brand-badge {
+  font-size: 0.68rem;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: #f3d7de;
+}
+
+.sidebar-brand-title {
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 1.28rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.sidebar-monogram {
+  display: none;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 0.95rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: #f3d7de;
+}
+
+/* "Ver página pública" e "Sair" no topo da barra */
+.side-actions {
+  display: flex;
+  gap: 8px;
+  padding: 2px 14px 14px;
+}
+
+.side-action {
+  flex: 1 1 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  background: rgba(255, 255, 255, 0.12);
   color: #fff;
+  font-family: inherit;
+  font-size: 0.8rem;
+  font-weight: 600;
+  white-space: nowrap;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.side-action .side-ico {
+  width: 17px;
+  height: 17px;
+}
+
+.side-action:hover {
+  background: rgba(255, 255, 255, 0.24);
+}
+
+.side-action-solid {
+  flex: 0 0 auto;
+  background: #fff;
+  color: #6d3142;
+  border-color: #fff;
+}
+
+.side-action-solid:hover {
+  background: #fbf3ee;
+}
+
+.sidebar-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 12px 24px;
+  border-top: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.side-item {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  padding: 12px 14px;
+  border: none;
+  border-radius: 12px;
+  background: transparent;
+  color: #f6e6ea;
+  font-family: inherit;
+  font-size: 0.95rem;
+  font-weight: 600;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.side-item:hover {
+  background: rgba(255, 255, 255, 0.13);
+  color: #fff;
+}
+
+/* Item da tela atual destacado (bege claro, como o dia selecionado do calendário) */
+.side-item.active {
+  background: #fbf3ee;
+  color: var(--primary);
+  box-shadow: 0 4px 14px rgba(20, 8, 12, 0.24);
+}
+
+.sidebar-toggle:focus-visible,
+.topbar-menu-btn:focus-visible,
+.side-action:focus-visible,
+.side-item:focus-visible {
+  outline: 2px solid #f5cd93;
+  outline-offset: 2px;
+}
+
+/* Alerta de IA pausada (agora só dentro da sessão Assistente WhatsApp) */
+.paused-card {
+  border-color: #f1d1a3;
+  background: #fffcf6;
+}
+
+.paused-card-title {
+  font-size: 0.96rem;
+  color: var(--warning);
+  margin-bottom: 8px;
+}
+
+.paused-card.is-empty {
+  border-color: var(--border);
+  background: #fff;
+}
+
+.paused-card.is-empty .paused-card-title {
+  color: var(--text-muted);
+}
+
+/* Desktop: barra aberta (ícones + nomes) ou fechada (só ícones) */
+@media (min-width: 901px) {
+  body.is-logged .brand-header {
+    display: none;
+  }
+
+  body.is-logged .container.wide {
+    max-width: 1120px;
+  }
+
+  body.sidebar-collapsed .sidebar {
+    width: 72px;
+  }
+
+  body.sidebar-collapsed .sidebar-head {
+    flex-direction: column;
+    gap: 8px;
+    padding: 14px 0 8px;
+    min-height: 0;
+  }
+
+  body.sidebar-collapsed .sidebar-brand,
+  body.sidebar-collapsed .side-label {
+    display: none;
+  }
+
+  body.sidebar-collapsed .sidebar-monogram {
+    display: block;
+  }
+
+  body.sidebar-collapsed .side-actions {
+    flex-direction: column;
+    align-items: center;
+    padding: 6px 12px 12px;
+  }
+
+  body.sidebar-collapsed .side-action,
+  body.sidebar-collapsed .side-action-solid {
+    flex: 0 0 auto;
+    width: 46px;
+    height: 40px;
+    padding: 0;
+  }
+
+  body.sidebar-collapsed .sidebar-nav {
+    padding: 12px 10px 24px;
+  }
+
+  body.sidebar-collapsed .side-item {
+    justify-content: center;
+    padding: 12px 0;
+  }
+}
+
+/* Celular: barra superior com hambúrguer + menu que desliza por cima do conteúdo */
+@media (max-width: 900px) {
+  .app-shell {
+    display: block;
+  }
+
+  body.is-logged .brand-header {
+    position: sticky;
+    top: 0;
+    z-index: 50;
+    padding: 12px 14px;
+  }
+
+  body.is-logged .topbar-menu-btn {
+    display: inline-flex;
+  }
+
+  body.is-logged .header-right {
+    display: none !important;
+  }
+
+  body.is-logged .sidebar {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    height: auto;
+    width: min(312px, 86vw);
+    transform: translateX(-108%);
+    visibility: hidden;
+    transition: transform 0.24s ease, visibility 0s linear 0.24s;
+    z-index: 130;
+    box-shadow: none;
+  }
+
+  body.sidebar-open .sidebar {
+    transform: none;
+    visibility: visible;
+    transition: transform 0.24s ease, visibility 0s linear 0s;
+    box-shadow: 8px 0 32px rgba(0, 0, 0, 0.38);
+  }
+
+  body.is-logged .sidebar-scrim {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background: rgba(30, 20, 22, 0.52);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.2s ease;
+    z-index: 120;
+  }
+
+  body.sidebar-open .sidebar-scrim {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  body.sidebar-open {
+    overflow: hidden;
+  }
+
+  .side-action {
+    font-size: 0.84rem;
+    padding: 10px 12px;
+  }
+
+  .side-item {
+    padding: 14px 14px;
+    font-size: 1rem;
+  }
 }
 
 .toolbar {

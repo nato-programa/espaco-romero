@@ -7,18 +7,91 @@
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
+  <div class="app-shell">
+    <!-- Menu lateral (aparece só depois do login) -->
+    <aside id="sidebar" class="sidebar" aria-label="Menu do painel">
+      <div class="sidebar-head">
+        <button
+          type="button"
+          id="btn-sidebar-toggle"
+          class="sidebar-toggle"
+          aria-label="Abrir ou fechar o menu"
+          aria-expanded="true"
+          aria-controls="sidebar"
+          title="Abrir ou fechar o menu"
+        >
+          <svg class="side-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
+        </button>
+        <div class="sidebar-brand">
+          <span class="sidebar-brand-badge">Administração</span>
+          <span class="sidebar-brand-title">Espaço Romero</span>
+        </div>
+        <span class="sidebar-monogram" aria-hidden="true">ER</span>
+      </div>
+
+      <div class="side-actions">
+        <a href="/" class="side-action" title="Ver página pública" aria-label="Ver página pública">
+          <svg class="side-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" /></svg>
+          <span class="side-label">Ver página pública</span>
+        </a>
+        <button type="button" id="btn-logout" class="side-action side-action-solid hidden" title="Sair" aria-label="Sair">
+          <svg class="side-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4H6a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h4M15 8l4 4-4 4M19 12H9" /></svg>
+          <span class="side-label">Sair</span>
+        </button>
+      </div>
+
+      <!-- Navegação principal (mesmas 6 seções, mesma ordem) -->
+      <nav class="sidebar-nav">
+        <button type="button" class="side-item active" data-tab="tab-agenda" title="Agenda" aria-label="Agenda">
+          <svg class="side-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4.5" width="18" height="16" rx="2.5" /><path d="M3 9.5h18M8 3v3M16 3v3" /></svg>
+          <span class="side-label">Agenda</span>
+        </button>
+        <button type="button" class="side-item" data-tab="tab-todos" title="Todos os agendamentos" aria-label="Todos os agendamentos">
+          <svg class="side-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h12M9 12h12M9 18h12" /><circle cx="4.5" cy="6" r="1.2" /><circle cx="4.5" cy="12" r="1.2" /><circle cx="4.5" cy="18" r="1.2" /></svg>
+          <span class="side-label">Todos os agendamentos</span>
+        </button>
+        <button type="button" class="side-item" data-tab="tab-clientes" title="Clientes" aria-label="Clientes">
+          <svg class="side-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.2" /><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6" /><circle cx="17" cy="9" r="2.4" /><path d="M17.5 14.2c2.3.3 4 2.1 4 4.8" /></svg>
+          <span class="side-label">Clientes</span>
+        </button>
+        <button type="button" class="side-item" data-tab="tab-bloqueios" title="Bloqueios &amp; Horários" aria-label="Bloqueios e Horários">
+          <svg class="side-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3.5 2" /></svg>
+          <span class="side-label">Bloqueios &amp; Horários</span>
+        </button>
+        <button type="button" class="side-item" data-tab="tab-servicos" title="Serviços" aria-label="Serviços">
+          <svg class="side-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z" /><path d="M19 15l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z" /></svg>
+          <span class="side-label">Serviços</span>
+        </button>
+        <button type="button" class="side-item" data-tab="tab-assistente" title="Assistente WhatsApp" aria-label="Assistente WhatsApp">
+          <svg class="side-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H10l-5 4v-4H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z" /><path d="M8 10h8M8 13h5" /></svg>
+          <span class="side-label">Assistente WhatsApp</span>
+        </button>
+      </nav>
+    </aside>
+    <div id="sidebar-scrim" class="sidebar-scrim"></div>
+
+    <div class="app-content">
   <header class="brand-header compact">
-    <div>
-      <span class="brand-badge">Administração</span>
-      <h1 class="brand-title">Espaço Romero</h1>
+    <div class="header-left">
+      <button
+        type="button"
+        id="btn-topbar-menu"
+        class="topbar-menu-btn"
+        aria-label="Abrir o menu"
+        aria-expanded="false"
+        aria-controls="sidebar"
+      >
+        <svg class="side-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
+      </button>
+      <div>
+        <span class="brand-badge">Administração</span>
+        <h1 class="brand-title">Espaço Romero</h1>
+      </div>
     </div>
-    <div style="display: flex; gap: 10px; align-items: center;">
+    <div class="header-right" style="display: flex; gap: 10px; align-items: center;">
       <a href="/" class="btn btn-outline btn-sm" style="background: rgba(255,255,255,0.14); color: #fff; border-color: rgba(255,255,255,0.3);">
         Ver página pública
       </a>
-      <button type="button" id="btn-logout" class="btn btn-outline btn-sm hidden" style="background: #fff;">
-        Sair
-      </button>
     </div>
   </header>
 
@@ -39,37 +112,6 @@
 
     <!-- Conteúdo Autenticado -->
     <div id="admin-app" class="hidden">
-      <!-- Barra de Status Geral da IA -->
-      <div id="ai-global-bar" class="ai-status-bar active">
-        <div>
-          <strong id="ai-global-title">Assistente IA ativa no WhatsApp</strong>
-          <div id="ai-global-desc" style="font-size: 0.85rem; opacity: 0.9;">
-            Respondendo clientes automaticamente. Pause quando quiser assumir todo o atendimento.
-          </div>
-        </div>
-        <button type="button" id="btn-toggle-global-ai" class="btn btn-warning btn-sm">
-          Pausar IA Geral
-        </button>
-      </div>
-
-      <!-- Alerta de clientes com IA pausada aguardando a dona -->
-      <div id="paused-clients-alert" class="card hidden" style="border-color: #f1d1a3; background: #fffcf6;">
-        <h3 style="font-size: 0.96rem; color: var(--warning); margin-bottom: 8px;">
-          Clientes com IA pausada (atendimento humano ativo):
-        </h3>
-        <div id="paused-clients-list" style="display: flex; flex-direction: column; gap: 8px;"></div>
-      </div>
-
-      <!-- Navegação de Abas -->
-      <nav class="tabs-nav">
-        <button type="button" class="tab-btn active" data-tab="tab-agenda">Agenda</button>
-        <button type="button" class="tab-btn" data-tab="tab-todos">Todos os agendamentos</button>
-        <button type="button" class="tab-btn" data-tab="tab-clientes">Clientes</button>
-        <button type="button" class="tab-btn" data-tab="tab-bloqueios">Bloqueios &amp; Horários</button>
-        <button type="button" class="tab-btn" data-tab="tab-servicos">Serviços</button>
-        <button type="button" class="tab-btn" data-tab="tab-assistente">Assistente WhatsApp</button>
-      </nav>
-
       <!-- ABA 1: AGENDA MENSAL, DIA E SEMANA -->
       <section id="tab-agenda" class="tab-panel">
         <!-- Calendário Mensal (identidade Espaço Romero) -->
@@ -346,6 +388,27 @@
 
       <!-- ABA 4: ASSISTENTE WHATSAPP -->
       <section id="tab-assistente" class="tab-panel hidden">
+        <!-- Barra de Status Geral da IA: aparece SOMENTE nesta sessão -->
+        <div id="ai-global-bar" class="ai-status-bar active">
+          <div>
+            <strong id="ai-global-title">Assistente IA ativa no WhatsApp</strong>
+            <div id="ai-global-desc" style="font-size: 0.85rem; opacity: 0.9;">
+              Respondendo clientes automaticamente. Pause quando quiser assumir todo o atendimento.
+            </div>
+          </div>
+          <button type="button" id="btn-toggle-global-ai" class="btn btn-warning btn-sm">
+            Pausar IA Geral
+          </button>
+        </div>
+
+        <!-- Notificação de clientes com IA pausada: aparece SOMENTE nesta sessão -->
+        <div id="paused-clients-alert" class="card paused-card">
+          <h3 class="paused-card-title">
+            Clientes com IA pausada (atendimento humano ativo):
+          </h3>
+          <div id="paused-clients-list" style="display: flex; flex-direction: column; gap: 8px;"></div>
+        </div>
+
         <div class="form-grid">
           <div class="card">
             <h2 class="section-title" style="margin-bottom: 12px;">Personalidade da Assistente</h2>
@@ -402,6 +465,8 @@
       </section>
     </div>
   </main>
+    </div><!-- /app-content -->
+  </div><!-- /app-shell -->
 
   <!-- Modal de Criar/Editar Agendamento -->
   <div id="modal-agendamento" class="modal-backdrop hidden">
