@@ -7,6 +7,7 @@ import {
   formatCurrencyBRL,
   formatDuration,
   getDayBoundsIso,
+  getEffectiveDurationMinutes,
   isExactSlotAvailable,
   isValidDateYMD,
   isValidTimeHM,
@@ -1020,12 +1021,15 @@ async function executeAssistantTool(
       agendamentos: lista.map((a) => {
         const p = toSaoPauloParts(a.inicio);
         const pFim = toSaoPauloParts(a.fim);
+        const durEfetiva = getEffectiveDurationMinutes(a.inicio, a.fim, a.duracao_minutos ?? 60);
         return {
           id: a.id,
           cliente_nome: a.cliente_nome,
           servico_id: a.servico_id,
           servico_nome: a.servico_nome,
           preco: a.preco_centavos !== undefined ? formatCurrencyBRL(a.preco_centavos) : undefined,
+          duracao_minutos: durEfetiva,
+          duracao_formatada: formatDuration(durEfetiva),
           data: p.date,
           data_br: p.dateBR,
           data_curta_br: p.shortDateBR,
@@ -1487,11 +1491,16 @@ async function executeAssistantTool(
     const servico = await repo.getServicoById(atual.servico_id);
     if (!servico) return { sucesso: false, erro: "Serviço não encontrado." };
 
+    const duracaoAtendimento = getEffectiveDurationMinutes(
+      atual.inicio,
+      atual.fim,
+      servico.duracao_minutos
+    );
     const { agendamentos, bloqueios } = await fetchAgendaWindow(repo, novaData, 15);
     const check = isExactSlotAvailable({
       dateStr: novaData,
       timeStr: novoHorario,
-      duracaoMinutos: servico.duracao_minutos,
+      duracaoMinutos: duracaoAtendimento,
       config,
       agendamentos,
       bloqueios,
@@ -1503,7 +1512,7 @@ async function executeAssistantTool(
       const proximos2 = findNearestAvailableSlots({
         requestedDate: novaData,
         requestedTime: novoHorario,
-        duracaoMinutos: servico.duracao_minutos,
+        duracaoMinutos: duracaoAtendimento,
         config,
         agendamentos,
         bloqueios,

@@ -68,6 +68,7 @@ export interface LancamentoFinanceiro {
   agendamento_id: number | null;
   criado_em: string;
   cliente_nome?: string;
+  servico_id?: number;
   servico_nome?: string;
 }
 

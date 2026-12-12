@@ -1,4 +1,4 @@
-import { normalizePhone, phoneMatchVariants } from "./scheduling.ts";
+import { matchesClientPrefixSearch, normalizePhone, phoneMatchVariants } from "./scheduling.ts";
 import {
   Agendamento,
   AtualizarAgendamentoInput,
@@ -435,16 +435,13 @@ export class InMemoryRepository implements Repository {
 
   async listClientesComResumo(nowIso: string, busca?: string): Promise<ClienteResumo[]> {
     const nowMs = Date.parse(nowIso);
-    const termo = (busca ?? "").trim().toLowerCase();
-    const termoDigits = termo.replace(/\D+/g, "");
+    const termo = (busca ?? "").trim();
     const allAgs = this.agendamentos.map((a) => this.hydrateAgendamento(a));
 
     const resumos: ClienteResumo[] = [];
     for (const c of this.clientes) {
-      if (termo) {
-        const matchNome = c.nome.toLowerCase().includes(termo);
-        const matchTel = termoDigits.length > 0 && c.telefone.includes(termoDigits);
-        if (!matchNome && !matchTel) continue;
+      if (termo && !matchesClientPrefixSearch(c.nome, c.telefone, termo)) {
+        continue;
       }
 
       const variants = new Set(phoneMatchVariants(c.telefone));
@@ -753,6 +750,7 @@ export class InMemoryRepository implements Repository {
     return {
       ...l,
       cliente_nome: ag?.cliente_nome,
+      servico_id: ag?.servico_id,
       servico_nome: srv?.nome,
     };
   }

@@ -3473,3 +3473,299 @@ Deno.test("39. Telefone no padrão brasileiro sem código 55 e link WhatsApp pre
   assert(adminJs.includes("`https://wa.me/${whatsappDigits(ag.cliente_telefone)}`"));
   assert(adminJs.includes("`https://wa.me/${whatsappDigits(c.telefone)}`"));
 });
+
+Deno.test("40. Duração adaptável por agendamento: Blindagem (padrão 1h30) com 1h libera 30 min antes na agenda e no WhatsApp sem mudar o catálogo", async () => {
+  const repo = new InMemoryRepository();
+  const env = createTestEnv();
+
+  // 1) Cria agendamento de Blindagem (servico_id=3, padrão 90 min / 1h30) às 09:00 com duração editada para 60 min (1h)
+  const createRes = await handleApiRequest(
+    new Request("https://espaco-romero.pages.dev/api/admin/agendamentos", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Admin-Password": env.ADMIN_PASSWORD!,
+      },
+      body: JSON.stringify({
+        cliente_nome: "Karina Labriola",
+        cliente_telefone: "5514981229555",
+        servico_id: 3, // Blindagem (padrão 90 min)
+        duracao_minutos: 60, // 1h apenas neste atendimento
+        data: "2026-12-16", // Quarta-feira
+        horario: "09:00",
+      }),
+    }),
+    { env, repo, nowMs: () => FIXED_NOW_MS }
+  );
+  assertEquals(createRes.status, 201);
+  const createdData = await createRes.json();
+  assertEquals(createdData.agendamento.horario, "09:00");
+  assertEquals(createdData.agendamento.horario_fim, "10:00");
+  assertEquals(createdData.agendamento.duracao_atendimento_minutos, 60);
+  assertEquals(createdData.agendamento.duracao_atendimento_formatada, "1h");
+
+  // O catálogo de serviços NÃO muda: Blindagem continua com 90 min (1h30)
+  const srvCatalogo = await repo.getServicoById(3);
+  assertEquals(srvCatalogo?.duracao_minutos, 90);
+
+  // 2) Página pública / agenda libera o horário das 10:00 (30 min mais cedo do que 10:30)
+  const slotsRes = await handleApiRequest(
+    new Request("https://espaco-romero.pages.dev/api/public/slots?servico_id=7&data=2026-12-16"),
+    { env, repo, nowMs: () => FIXED_NOW_MS }
+  );
+  assertEquals(slotsRes.status, 200);
+  const slotsData = await slotsRes.json();
+  const horariosLivres = (slotsData.slots as Array<{ horario: string }>).map((s) => s.horario);
+  assert(
+    horariosLivres.includes("10:00"),
+    `Horário 10:00 deveria estar livre após Blindagem de 1h (09:00–10:00), livres: ${horariosLivres.join(", ")}`
+  );
+  assert(!horariosLivres.includes("09:30"), "09:30 deve continuar ocupado até 10:00");
+
+  // 3) Assistente do WhatsApp também respeita a duração editada (vê 10:00 como livre!)
+  let toolRespDisp: Record<string, unknown> | null = null;
+  await processIncomingWhatsAppTurn({
+    env,
+    repo,
+    telefone: "5514991112233",
+    clienteNome: "Paula",
+    userText: "tem horário pra manicure mão dia 16/12 às 10h?",
+    nowMs: FIXED_NOW_MS,
+    fetchImpl: async (_input, init) => {
+      const reqBody = JSON.parse(String(init?.body ?? "{}"));
+      const last = reqBody.contents[reqBody.contents.length - 1];
+      const fnResp = last.parts?.find(
+        (p: Record<string, unknown>) => p.functionResponse
+      )?.functionResponse?.response;
+
+      if (!fnResp) {
+        return new Response(
+          JSON.stringify({
+            candidates: [{
+              content: {
+                role: "model",
+                parts: [{
+                  functionCall: {
+                    name: "consultar_disponibilidade",
+                    args: { servico_id: 7, data: "2026-12-16", horario_desejado: "10:00" },
+                  },
+                }],
+              },
+            }],
+          }),
+          { status: 200 }
+        );
+      }
+      toolRespDisp = fnResp;
+      return new Response(
+        JSON.stringify({
+          candidates: [{
+            content: {
+              role: "model",
+              parts: [{ text: "Sim, tenho 10:00 livre no dia 16/12!" }],
+            },
+          }],
+        }),
+        { status: 200 }
+      );
+    },
+  });
+  assertEquals(toolRespDisp?.["horario_desejado_livre"], true, "Assistente WhatsApp deve enxergar 10:00 livre");
+
+  // 4) Editar duração do agendamento para 75 min (1h15) via PATCH bloqueia até 10:15, e editar só nome preserva 1h15
+  const patchDurRes = await handleApiRequest(
+    new Request(`https://espaco-romero.pages.dev/api/admin/agendamentos/${createdData.agendamento.id}`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Admin-Password": env.ADMIN_PASSWORD!,
+      },
+      body: JSON.stringify({ duracao_minutos: 75 }),
+    }),
+    { env, repo, nowMs: () => FIXED_NOW_MS }
+  );
+  assertEquals(patchDurRes.status, 200);
+  const patchDurData = await patchDurRes.json();
+  assertEquals(patchDurData.agendamento.horario_fim, "10:15");
+  assertEquals(patchDurData.agendamento.duracao_atendimento_minutos, 75);
+
+  const patchNomeRes = await handleApiRequest(
+    new Request(`https://espaco-romero.pages.dev/api/admin/agendamentos/${createdData.agendamento.id}`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Admin-Password": env.ADMIN_PASSWORD!,
+      },
+      body: JSON.stringify({ cliente_nome: "Karina Labriola Editada", horario: "09:00" }),
+    }),
+    { env, repo, nowMs: () => FIXED_NOW_MS }
+  );
+  assertEquals(patchNomeRes.status, 200);
+  const patchNomeData = await patchNomeRes.json();
+  assertEquals(
+    patchNomeData.agendamento.horario_fim,
+    "10:15",
+    "Editar horário/cliente sem trocar serviço deve preservar a duração adaptada de 1h15"
+  );
+});
+
+Deno.test("41. Busca de clientes por prefixo (sem acento/case) e por dígitos do telefone + lista suspensa no painel", async () => {
+  const repo = new InMemoryRepository();
+  const env = createTestEnv();
+
+  await repo.upsertClienteByTelefone("5514991000001", "Adriana Bezerra");
+  await repo.upsertClienteByTelefone("5514991000002", "Adrielly Silva");
+  await repo.upsertClienteByTelefone("5514991000003", "Adriano Souza");
+  await repo.upsertClienteByTelefone("5514991000004", "Aline Costa");
+  await repo.upsertClienteByTelefone("5514991000005", "Alana Aranha");
+  await repo.upsertClienteByTelefone("5514991000006", "Nathalia Lima");
+  await repo.upsertClienteByTelefone("5514991000007", "Áurea Mendes");
+  await repo.upsertClienteByTelefone("5514991636241", "Camila Prefixo");
+
+  const buscar = async (q: string) => {
+    const res = await handleApiRequest(
+      new Request(`https://espaco-romero.pages.dev/api/admin/clientes?busca=${encodeURIComponent(q)}`, {
+        headers: { "X-Admin-Password": env.ADMIN_PASSWORD! },
+      }),
+      { env, repo, nowMs: () => FIXED_NOW_MS }
+    );
+    assertEquals(res.status, 200);
+    const json = await res.json();
+    return (json.clientes as Array<{ nome: string }>).map((c) => c.nome);
+  };
+
+  // ADR -> Adriana, Adrielly, Adriano, e só eles
+  assertEquals(await buscar("ADR"), ["Adriana Bezerra", "Adriano Souza", "Adrielly Silva"]);
+
+  // ALI -> Aline, e NÃO mostra Nathalia
+  const aliRes = await buscar("ALI");
+  assertEquals(aliRes, ["Aline Costa"]);
+  assert(!aliRes.includes("Nathalia Lima"), "ALI não pode mostrar Nathalia");
+
+  // AL -> Alana e Aline (ambos começam com AL)
+  assertEquals(await buscar("AL"), ["Alana Aranha", "Aline Costa"]);
+
+  // Ignora acento e maiúscula/minúscula: "aur" encontra "Áurea Mendes"
+  assertEquals(await buscar("aur"), ["Áurea Mendes"]);
+
+  // Busca por telefone pelos dígitos, ignorando formatação
+  assertEquals(await buscar("(14) 99163-6241"), ["Camila Prefixo"]);
+  assertEquals(await buscar("991636241"), ["Camila Prefixo"]);
+
+  // Verifica presença dos dropdowns suspensos e campos de duração em admin.html / admin.js
+  const readFileBytes = (Deno as unknown as { readFile(path: string): Promise<Uint8Array> }).readFile;
+  const adminHtml = new TextDecoder().decode(await readFileBytes("./public/admin.html"));
+  const adminJs = new TextDecoder().decode(await readFileBytes("./public/admin.js"));
+  assert(
+    adminHtml.includes('id="clientes-busca-dropdown"') &&
+      adminHtml.includes('id="ag-cliente-dropdown"') &&
+      adminHtml.includes('id="ag-duracao-horas"') &&
+      adminHtml.includes('id="ag-duracao-minutos"') &&
+      adminHtml.includes("Duração deste atendimento"),
+    "HTML deve ter lista suspensa de clientes e campo 'Duração deste atendimento'"
+  );
+  assert(adminJs.includes("renderClientAutocompleteDropdown"));
+});
+
+Deno.test("42. Financeiro: seletor Dia/Semana/Mês/Ano, seção 'Por serviço' clicável e lista sem repetir nome da cliente ou serviço", async () => {
+  const repo = new InMemoryRepository();
+  const env = createTestEnv();
+
+  // Simula os 6 atendimentos concluídos e pagos do exemplo real:
+  // Blindagem 3x (R$ 270,00), Alongamento 1x (R$ 170,00), Esmaltação em gel 1x (R$ 70,00), Manicure mão 1x (R$ 35,00)
+  const atendimentos = [
+    { nome: "Karina labriola", tel: "5514981229555", srv: 3, valor: 9000, hora: "08:00", fim: "09:30", forma: "Pix" },
+    { nome: "Kathellen maia", tel: "5514981220002", srv: 3, valor: 9000, hora: "09:30", fim: "11:00", forma: "Pix" },
+    { nome: "Bete riso", tel: "5514981220003", srv: 3, valor: 9000, hora: "11:00", fim: "12:30", forma: "Cartão de débito" },
+    { nome: "Cintia priscila", tel: "5514981220004", srv: 1, valor: 17000, hora: "13:00", fim: "15:30", forma: "Pix" },
+    { nome: "Érica Rodrigues", tel: "5514981220005", srv: 5, valor: 7000, hora: "15:30", fim: "17:00", forma: "Pix" },
+    { nome: "Ana Julia neves", tel: "5514981220006", srv: 7, valor: 3500, hora: "17:00", fim: "18:30", forma: "Pix" },
+  ];
+
+  for (const item of atendimentos) {
+    const ag = await repo.createAgendamento({
+      cliente_nome: item.nome,
+      cliente_telefone: item.tel,
+      servico_id: item.srv,
+      inicio: saoPauloLocalToIso("2026-12-11", item.hora),
+      fim: saoPauloLocalToIso("2026-12-11", item.fim),
+      status: "confirmado",
+      origem: "site",
+    });
+    const pagRes = await handleApiRequest(
+      new Request(`https://espaco-romero.pages.dev/api/admin/agendamentos/${ag.id}/pagamento`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Admin-Password": env.ADMIN_PASSWORD!,
+        },
+        body: JSON.stringify({
+          forma_pagamento: item.forma,
+          valor_pago_centavos: item.valor,
+        }),
+      }),
+      { env, repo, nowMs: () => FIXED_NOW_MS }
+    );
+    assertEquals(pagRes.status, 200);
+  }
+
+  const finRes = await handleApiRequest(
+    new Request("https://espaco-romero.pages.dev/api/admin/financeiro?data_inicio=2026-12-01&data_fim=2026-12-31", {
+      headers: { "X-Admin-Password": env.ADMIN_PASSWORD! },
+    }),
+    { env, repo, nowMs: () => FIXED_NOW_MS }
+  );
+  assertEquals(finRes.status, 200);
+  const finData = await finRes.json();
+
+  assertEquals(finData.total_receitas_centavos, 54500);
+  assertEquals(finData.por_servico.length, 4);
+  assertEquals(finData.por_servico[0].servico_nome, "Blindagem nas unhas naturais");
+  assertEquals(finData.por_servico[0].quantidade, 3);
+  assertEquals(finData.por_servico[0].valor_total_formatado, "R$ 270,00");
+  assertEquals(finData.por_servico[1].servico_nome, "Alongamento");
+  assertEquals(finData.por_servico[1].quantidade, 1);
+  assertEquals(finData.por_servico[1].valor_total_formatado, "R$ 170,00");
+  assertEquals(finData.por_servico[2].servico_nome, "Esmaltação em gel nas unhas naturais");
+  assertEquals(finData.por_servico[2].quantidade, 1);
+  assertEquals(finData.por_servico[2].valor_total_formatado, "R$ 70,00");
+  assertEquals(finData.por_servico[3].servico_nome, "Manicure mão simples");
+  assertEquals(finData.por_servico[3].quantidade, 1);
+  assertEquals(finData.por_servico[3].valor_total_formatado, "R$ 35,00");
+
+  // Verifica formatação limpa do título e da linha 2 no admin.js (sem repetir nome da cliente nem do serviço)
+  const readFileBytes = (Deno as unknown as { readFile(path: string): Promise<Uint8Array> }).readFile;
+  const adminHtml = new TextDecoder().decode(await readFileBytes("./public/admin.html"));
+  const adminJs = new TextDecoder().decode(await readFileBytes("./public/admin.js"));
+
+  assert(
+    adminHtml.includes('id="fin-periodo-presets"') &&
+      adminHtml.includes('data-fin-modo="dia"') &&
+      adminHtml.includes('data-fin-modo="semana"') &&
+      adminHtml.includes('data-fin-modo="mes"') &&
+      adminHtml.includes('data-fin-modo="ano"') &&
+      adminHtml.includes('id="fin-por-servico-section"') &&
+      adminHtml.includes("Por serviço"),
+    "Financeiro deve conter seletor Dia/Semana/Mês/Ano e seção 'Por serviço'"
+  );
+
+  const fnTituloMatch = adminJs.match(/function getLancamentoTituloLimpo\(l\) \{[\s\S]*?\n\}/);
+  assert(fnTituloMatch, "Função getLancamentoTituloLimpo deve existir em admin.js");
+  const getLancamentoTituloLimpo = new Function(
+    `${fnTituloMatch[0]}; return getLancamentoTituloLimpo;`
+  )() as (l: Record<string, unknown>) => string;
+
+  // Mesmo num registro legado salvo como "Blindagem nas unhas naturais — Karina labriola", o título é só o nome do serviço
+  assertEquals(
+    getLancamentoTituloLimpo({
+      descricao: "Blindagem nas unhas naturais — Karina labriola",
+      servico_nome: "Blindagem nas unhas naturais",
+      cliente_nome: "Karina labriola",
+    }),
+    "Blindagem nas unhas naturais"
+  );
+  assert(
+    !adminJs.includes("`${l.cliente_nome} (${l.servico_nome})`"),
+    "Linha 2 do lançamento não pode repetir o nome do serviço entre parênteses junto ao cliente"
+  );
+});

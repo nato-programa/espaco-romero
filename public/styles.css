@@ -1892,6 +1892,253 @@ body.is-logged .sidebar {
   padding-bottom: 14px;
 }
 
+/* Seletor rápido de período no Financeiro (Dia / Semana / Mês / Ano) */
+.fin-period-segmented {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+  padding: 3px;
+  margin-bottom: 10px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-soft);
+  border: 1px solid var(--border);
+}
+
+.fin-period-btn {
+  padding: 6px 8px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.fin-period-btn:hover:not(.active) {
+  color: var(--primary);
+  background: rgba(158, 71, 91, 0.06);
+}
+
+.fin-period-btn.active {
+  background: var(--primary);
+  color: #fff;
+  box-shadow: 0 2px 6px rgba(109, 49, 66, 0.22);
+}
+
+/* Seção "Por serviço" no Financeiro */
+.fin-por-servico-box {
+  background: #fffdfb;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  margin-bottom: 12px;
+}
+
+.fin-por-servico-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.fin-por-servico-title {
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--primary-dark);
+  margin: 0;
+}
+
+.fin-clear-srv-btn {
+  border: 1px solid var(--border);
+  background: #fff;
+  color: var(--primary);
+  font-family: inherit;
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.fin-clear-srv-btn:hover {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.fin-por-servico-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.fin-srv-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: #fff;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: all 0.13s ease;
+}
+
+.fin-srv-row:hover {
+  border-color: var(--primary);
+  background: #fdf9fa;
+}
+
+.fin-srv-row.active {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+  box-shadow: 0 1px 4px rgba(109, 49, 66, 0.12);
+}
+
+.fin-srv-name {
+  font-size: 0.83rem;
+  font-weight: 600;
+  color: var(--text);
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.fin-srv-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.fin-srv-qty {
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--primary);
+  background: var(--surface-soft);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 1px 7px;
+}
+
+.fin-srv-row.active .fin-srv-qty {
+  background: #fff;
+}
+
+.fin-srv-total {
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--success);
+}
+
+/* Autocomplete suspenso de clientes (prefixo do nome / dígitos do telefone) */
+.client-ac-wrap {
+  position: relative;
+}
+
+.client-ac-dropdown {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 60;
+  max-height: 220px;
+  overflow-y: auto;
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  box-shadow: 0 10px 24px rgba(43, 33, 35, 0.14);
+}
+
+.client-ac-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 11px;
+  border: none;
+  border-bottom: 1px solid #f4ece8;
+  background: #fff;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.client-ac-item:last-child {
+  border-bottom: none;
+}
+
+.client-ac-item:hover,
+.client-ac-item:focus {
+  background: var(--primary-soft);
+  outline: none;
+}
+
+.client-ac-name {
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--text);
+  min-width: 0;
+}
+
+.client-ac-tel {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* Campo Duração deste atendimento (horas + minutos) */
+.ag-duracao-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ag-duracao-unit {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 2px 8px 2px 4px;
+}
+
+.ag-duracao-unit input[type="number"] {
+  width: 54px;
+  border: none;
+  padding: 5px 4px;
+  font-size: 0.9rem;
+  font-weight: 600;
+  text-align: center;
+  background: transparent;
+}
+
+.ag-duracao-unit input[type="number"]:focus {
+  outline: none;
+}
+
+.ag-duracao-unit span {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.ag-duracao-resumo {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
 .fin-filter-bar {
   display: grid;
   grid-template-columns: repeat(2, minmax(120px, 165px)) auto;

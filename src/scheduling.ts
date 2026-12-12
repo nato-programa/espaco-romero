@@ -51,6 +51,49 @@ export function formatDuration(minutos: number): string {
   return `${h}h${pad2(m)}`;
 }
 
+export function getEffectiveDurationMinutes(
+  inicioIso: string,
+  fimIso: string,
+  fallbackMinutos = 60
+): number {
+  const iniMs = Date.parse(inicioIso);
+  const fimMs = Date.parse(fimIso);
+  if (!Number.isNaN(iniMs) && !Number.isNaN(fimMs) && fimMs > iniMs) {
+    return Math.max(5, Math.round((fimMs - iniMs) / 60000));
+  }
+  return fallbackMinutos;
+}
+
+export function normalizeSearchPrefix(text: string): string {
+  return String(text ?? "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .trim();
+}
+
+/**
+ * Busca de clientes por prefixo do nome (ignorando acento e maiúscula/minúscula)
+ * ou pelos dígitos do telefone (ignorando formatação).
+ */
+export function matchesClientPrefixSearch(
+  nome: string,
+  telefone: string,
+  busca?: string
+): boolean {
+  const raw = String(busca ?? "").trim();
+  if (!raw) return true;
+  const normBusca = normalizeSearchPrefix(raw);
+  const hasLetters = /[a-z]/.test(normBusca);
+  if (hasLetters) {
+    return normalizeSearchPrefix(nome).startsWith(normBusca);
+  }
+  const digits = raw.replace(/\D+/g, "");
+  if (!digits) return false;
+  const telDigits = String(telefone ?? "").replace(/\D+/g, "");
+  return telDigits.includes(digits);
+}
+
 export function normalizePhone(raw: string): string {
   const digits = raw.replace(/\D+/g, "");
   if (!digits) return "";

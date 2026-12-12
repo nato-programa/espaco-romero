@@ -1,5 +1,5 @@
 import { neon, type NeonQueryFunction } from "@neondatabase/serverless";
-import { normalizePhone, phoneMatchVariants } from "./scheduling.ts";
+import { matchesClientPrefixSearch, normalizePhone, phoneMatchVariants } from "./scheduling.ts";
 import {
   Agendamento,
   AtualizarAgendamentoInput,
@@ -121,6 +121,10 @@ function mapLancamento(row: Record<string, unknown>): LancamentoFinanceiro {
         : null,
     criado_em: toIso(row.criado_em),
     cliente_nome: row.cliente_nome ? String(row.cliente_nome) : undefined,
+    servico_id:
+      row.servico_id !== undefined && row.servico_id !== null
+        ? Number(row.servico_id)
+        : undefined,
     servico_nome: row.servico_nome ? String(row.servico_nome) : undefined,
   };
 }
@@ -153,17 +157,13 @@ function computeClienteResumos(
   busca?: string
 ): ClienteResumo[] {
   const nowMs = Date.parse(nowIso);
-  const termo = (busca ?? "").trim().toLowerCase();
-  const termoDigits = termo.replace(/\D+/g, "");
+  const termo = (busca ?? "").trim();
 
   const resumos: ClienteResumo[] = [];
 
   for (const c of clientes) {
-    if (termo) {
-      const matchNome = c.nome.toLowerCase().includes(termo);
-      const matchTel =
-        termoDigits.length > 0 && c.telefone.includes(termoDigits);
-      if (!matchNome && !matchTel) continue;
+    if (termo && !matchesClientPrefixSearch(c.nome, c.telefone, termo)) {
+      continue;
     }
 
     const variants = new Set(phoneMatchVariants(c.telefone));
@@ -986,6 +986,7 @@ export class NeonRepository implements Repository {
     const rows = await this.sql`
       SELECT l.*,
              a.cliente_nome,
+             a.servico_id,
              s.nome AS servico_nome
       FROM lancamentos_financeiros l
       LEFT JOIN agendamentos a ON a.id = l.agendamento_id
@@ -1001,6 +1002,7 @@ export class NeonRepository implements Repository {
     const rows = await this.sql`
       SELECT l.*,
              a.cliente_nome,
+             a.servico_id,
              s.nome AS servico_nome
       FROM lancamentos_financeiros l
       LEFT JOIN agendamentos a ON a.id = l.agendamento_id

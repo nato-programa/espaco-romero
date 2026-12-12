@@ -9,6 +9,7 @@ import {
   FrequenciaRecorrente,
   generateRecurringPreview,
   getDayBoundsIso,
+  getEffectiveDurationMinutes,
   inspectIntervalConflicts,
   isValidDateYMD,
   isValidTimeHM,
@@ -118,6 +119,11 @@ const FORMAS_PAGAMENTO_VALIDAS = [
 function formatAgendamentoForView(a: Agendamento) {
   const pIni = toSaoPauloParts(a.inicio);
   const pFim = toSaoPauloParts(a.fim);
+  const duracaoAtendimento = getEffectiveDurationMinutes(
+    a.inicio,
+    a.fim,
+    a.duracao_minutos ?? 60
+  );
   return {
     ...a,
     data: pIni.date,
@@ -125,6 +131,8 @@ function formatAgendamentoForView(a: Agendamento) {
     dia_semana: pIni.weekdayName,
     horario: pIni.time,
     horario_fim: pFim.time,
+    duracao_atendimento_minutos: duracaoAtendimento,
+    duracao_atendimento_formatada: formatDuration(duracaoAtendimento),
     preco_formatado:
       a.preco_centavos !== undefined ? formatCurrencyBRL(a.preco_centavos) : "",
     valor_pago_formatado:
@@ -820,7 +828,16 @@ export async function handleApiRequest(
         const servicos: Servico[] = [];
         for (const s of servicosCarregados) {
           if (!s) return jsonResponse({ erro: "Serviço não encontrado." }, 404);
-          servicos.push(s);
+          servicos.push({ ...s });
+        }
+
+        // Duração adaptável por agendamento (vale só para este atendimento, não altera catalogo_servicos)
+        if (body.duracao_minutos !== undefined && body.duracao_minutos !== null && body.duracao_minutos !== "") {
+          const durCustom = Math.round(Number(body.duracao_minutos));
+          if (Number.isNaN(durCustom) || durCustom < 5 || durCustom > 720) {
+            return jsonResponse({ erro: "Duração deste atendimento inválida (informe entre 5 min e 12h)." }, 400);
+          }
+          servicos[0] = { ...servicos[0], duracao_minutos: durCustom };
         }
 
         const bounds = getDayBoundsIso(data);
@@ -931,16 +948,42 @@ export async function handleApiRequest(
           return jsonResponse({ erro: "Data ou horário inválidos." }, 400);
         }
 
+        const duracaoAtualAgendamento = getEffectiveDurationMinutes(
+          atual.inicio,
+          atual.fim,
+          servico.duracao_minutos
+        );
+        let duracaoEfetiva =
+          body.servico_id !== undefined && Number(body.servico_id) !== atual.servico_id
+            ? servico.duracao_minutos
+            : duracaoAtualAgendamento;
+
+        if (
+          body.duracao_minutos !== undefined &&
+          body.duracao_minutos !== null &&
+          body.duracao_minutos !== ""
+        ) {
+          const durCustom = Math.round(Number(body.duracao_minutos));
+          if (Number.isNaN(durCustom) || durCustom < 5 || durCustom > 720) {
+            return jsonResponse(
+              { erro: "Duração deste atendimento inválida (informe entre 5 min e 12h)." },
+              400
+            );
+          }
+          duracaoEfetiva = durCustom;
+        }
+
         let novoInicioIso = atual.inicio;
         let novoFimIso = atual.fim;
 
         if (
           body.data !== undefined ||
           body.horario !== undefined ||
-          body.servico_id !== undefined
+          body.servico_id !== undefined ||
+          body.duracao_minutos !== undefined
         ) {
           const startMs = saoPauloLocalToMs(novaData, novoHorario);
-          const endMs = startMs + servico.duracao_minutos * 60 * 1000;
+          const endMs = startMs + duracaoEfetiva * 60 * 1000;
           novoInicioIso = new Date(startMs).toISOString();
           novoFimIso = new Date(endMs).toISOString();
         }
@@ -971,7 +1014,7 @@ export async function handleApiRequest(
           const check = inspectIntervalConflicts({
             dateStr: novaData,
             startTimeStr: novoHorario,
-            duracaoMinutos: servico.duracao_minutos,
+            duracaoMinutos: duracaoEfetiva,
             config,
             agendamentos: agendamentosDia,
             bloqueios: bloqueiosDia,
@@ -1092,7 +1135,7 @@ export async function handleApiRequest(
         const dataAtendimento = toSaoPauloParts(atualizado.inicio).date;
         const lancamento = await repo.upsertLancamentoPorAgendamento(id, {
           tipo: "receita",
-          descricao: `${servicoNome} — ${atualizado.cliente_nome}`,
+          descricao: servicoNome,
           valor_centavos: valorPagoCentavos,
           data: dataAtendimento,
           pago: true,
@@ -1123,11 +1166,42 @@ export async function handleApiRequest(
 
         let totalReceitas = 0;
         let totalDespesas = 0;
+        const porServicoMap = new Map<
+          string,
+          { servico_id: number | null; servico_nome: string; quantidade: number; valor_total_centavos: number }
+        >();
+
         for (const l of lancamentos) {
-          if (l.tipo === "receita") totalReceitas += l.valor_centavos;
-          else totalDespesas += l.valor_centavos;
+          if (l.tipo === "receita") {
+            totalReceitas += l.valor_centavos;
+            if (l.servico_nome) {
+              const key = l.servico_id ? `id:${l.servico_id}` : `nome:${l.servico_nome}`;
+              const cur = porServicoMap.get(key) ?? {
+                servico_id: l.servico_id ?? null,
+                servico_nome: l.servico_nome,
+                quantidade: 0,
+                valor_total_centavos: 0,
+              };
+              cur.quantidade += 1;
+              cur.valor_total_centavos += l.valor_centavos;
+              porServicoMap.set(key, cur);
+            }
+          } else {
+            totalDespesas += l.valor_centavos;
+          }
         }
         const saldo = totalReceitas - totalDespesas;
+        const porServico = Array.from(porServicoMap.values())
+          .sort(
+            (a, b) =>
+              b.valor_total_centavos - a.valor_total_centavos ||
+              b.quantidade - a.quantidade ||
+              a.servico_nome.localeCompare(b.servico_nome, "pt-BR")
+          )
+          .map((item) => ({
+            ...item,
+            valor_total_formatado: formatCurrencyBRL(item.valor_total_centavos),
+          }));
 
         return jsonResponse({
           data_inicio: dataInicio,
@@ -1139,6 +1213,7 @@ export async function handleApiRequest(
           total_despesas_formatado: formatCurrencyBRL(totalDespesas),
           saldo_centavos: saldo,
           saldo_formatado: formatCurrencyBRL(saldo),
+          por_servico: porServico,
           lancamentos: lancamentos.map(formatLancamentoForView),
         });
       }
@@ -1406,6 +1481,22 @@ export async function handleApiRequest(
         ]);
         if (!servico) return jsonResponse({ erro: "Serviço não encontrado." }, 404);
 
+        let duracaoSerieMinutos = servico.duracao_minutos;
+        if (
+          body.duracao_minutos !== undefined &&
+          body.duracao_minutos !== null &&
+          body.duracao_minutos !== ""
+        ) {
+          const durCustom = Math.round(Number(body.duracao_minutos));
+          if (Number.isNaN(durCustom) || durCustom < 5 || durCustom > 720) {
+            return jsonResponse(
+              { erro: "Duração deste atendimento inválida (informe entre 5 min e 12h)." },
+              400
+            );
+          }
+          duracaoSerieMinutos = durCustom;
+        }
+
         const maxHorizonDays = dataFim ? 400 : (numOcorrencias ?? 12) * 15 + 14;
         const rangeEndDate =
           dataFim && isValidDateYMD(dataFim)
@@ -1430,7 +1521,7 @@ export async function handleApiRequest(
           diaSemana,
           horario,
           frequencia,
-          duracaoMinutos: servico.duracao_minutos,
+          duracaoMinutos: duracaoSerieMinutos,
           config,
           agendamentos: agendamentosRange,
           bloqueios: bloqueiosRange,
@@ -1446,7 +1537,7 @@ export async function handleApiRequest(
               id: servico.id,
               nome: servico.nome,
               preco_formatado: formatCurrencyBRL(servico.preco_centavos),
-              duracao_minutos: servico.duracao_minutos,
+              duracao_minutos: duracaoSerieMinutos,
             },
             frequencia,
             total_solicitadas: ocorrencias.length,

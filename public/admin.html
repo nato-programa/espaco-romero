@@ -281,12 +281,15 @@
           <div class="toolbar">
             <h2 class="section-title">Clientes</h2>
             <div class="toolbar-group" style="flex: 1; justify-content: flex-end; max-width: 320px;">
-              <input
-                type="text"
-                id="clientes-busca"
-                placeholder="Buscar por nome ou telefone..."
-                style="max-width: 280px;"
-              />
+              <div class="client-ac-wrap" style="width: 100%; max-width: 280px;">
+                <input
+                  type="text"
+                  id="clientes-busca"
+                  placeholder="Buscar por começo do nome ou tel..."
+                  autocomplete="off"
+                />
+                <div id="clientes-busca-dropdown" class="client-ac-dropdown hidden" role="listbox"></div>
+              </div>
             </div>
           </div>
 
@@ -405,6 +408,13 @@
             </button>
           </div>
 
+          <div id="fin-periodo-presets" class="fin-period-segmented" role="group" aria-label="Período rápido do financeiro">
+            <button type="button" id="btn-fin-p-dia" class="fin-period-btn" data-fin-modo="dia">Dia</button>
+            <button type="button" id="btn-fin-p-semana" class="fin-period-btn" data-fin-modo="semana">Semana</button>
+            <button type="button" id="btn-fin-p-mes" class="fin-period-btn active" data-fin-modo="mes">Mês</button>
+            <button type="button" id="btn-fin-p-ano" class="fin-period-btn" data-fin-modo="ano">Ano</button>
+          </div>
+
           <form id="form-filtro-financeiro" class="fin-filter-bar">
             <div class="field" style="margin-bottom: 0;">
               <label for="fin-data-inicio">Período de</label>
@@ -465,6 +475,16 @@
               <div id="fin-val-saidas" class="fin-trio-val">R$ 0,00</div>
               <div class="fin-trio-hint">Ver detalhes</div>
             </button>
+          </div>
+
+          <div id="fin-por-servico-section" class="fin-por-servico-box hidden">
+            <div class="fin-por-servico-header">
+              <h3 class="fin-por-servico-title">Por serviço</h3>
+              <button type="button" id="btn-fin-limpar-servico" class="fin-clear-srv-btn hidden">
+                Mostrar todos
+              </button>
+            </div>
+            <div id="fin-por-servico-list" class="fin-por-servico-list"></div>
           </div>
 
           <div id="fin-count" class="fin-count-line"></div>
@@ -575,17 +595,33 @@
       <h2 id="modal-ag-title" class="section-title" style="margin-bottom: 14px;">Editar Agendamento</h2>
       <form id="form-modal-agendamento">
         <input type="hidden" id="ag-id" />
-        <div class="field">
+        <div class="field client-ac-wrap">
           <label for="ag-cliente-nome">Nome da cliente</label>
-          <input type="text" id="ag-cliente-nome" required />
+          <input type="text" id="ag-cliente-nome" autocomplete="off" required />
+          <div id="ag-cliente-dropdown" class="client-ac-dropdown hidden" role="listbox"></div>
         </div>
-        <div class="field">
+        <div class="field client-ac-wrap">
           <label for="ag-cliente-telefone">Telefone / WhatsApp</label>
-          <input type="tel" id="ag-cliente-telefone" required />
+          <input type="tel" id="ag-cliente-telefone" autocomplete="off" required />
+          <div id="ag-telefone-dropdown" class="client-ac-dropdown hidden" role="listbox"></div>
         </div>
         <div class="field">
           <label for="ag-servico">Serviço principal</label>
           <select id="ag-servico" required></select>
+        </div>
+        <div class="field">
+          <label for="ag-duracao-horas">Duração deste atendimento</label>
+          <div class="ag-duracao-row">
+            <div class="ag-duracao-unit">
+              <input type="number" id="ag-duracao-horas" min="0" max="12" step="1" value="1" required aria-label="Horas" />
+              <span>h</span>
+            </div>
+            <div class="ag-duracao-unit">
+              <input type="number" id="ag-duracao-minutos" min="0" max="59" step="5" value="30" required aria-label="Minutos" />
+              <span>min</span>
+            </div>
+            <span id="ag-duracao-resumo" class="ag-duracao-resumo">1h30 (só para este agendamento)</span>
+          </div>
         </div>
 
         <div id="ag-extra-procs-container" class="extra-proc-box hidden">
