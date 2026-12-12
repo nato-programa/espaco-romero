@@ -235,40 +235,22 @@
             </div>
           </div>
 
-          <form id="form-filtro-todos" class="filters-grid">
-            <div class="field" style="margin-bottom: 0;">
+          <div class="todos-search-bar">
+            <div class="field" style="flex: 1 1 220px; margin-bottom: 0;">
               <label for="todos-cliente">Buscar cliente (nome ou tel.)</label>
-              <input type="text" id="todos-cliente" placeholder="Ex: Maria ou 1499..." />
+              <input
+                type="text"
+                id="todos-cliente"
+                placeholder="Ex: Maria ou (14) 99..."
+                autocomplete="off"
+              />
             </div>
-            <div class="field" style="margin-bottom: 0;">
-              <label for="todos-data-inicio">De</label>
-              <input type="text" id="todos-data-inicio" inputmode="numeric" maxlength="10" placeholder="dd/mm/aaaa" autocomplete="off" />
-            </div>
-            <div class="field" style="margin-bottom: 0;">
-              <label for="todos-data-fim">Até</label>
-              <input type="text" id="todos-data-fim" inputmode="numeric" maxlength="10" placeholder="dd/mm/aaaa" autocomplete="off" />
-            </div>
-            <div class="field" style="margin-bottom: 0;">
-              <label for="todos-servico">Serviço</label>
-              <select id="todos-servico">
-                <option value="">Todos os serviços</option>
-              </select>
-            </div>
-            <div class="field" style="margin-bottom: 0;">
-              <label for="todos-status">Status</label>
-              <select id="todos-status">
-                <option value="todos">Todos</option>
-                <option value="confirmado">Confirmado</option>
-                <option value="pendente">Pendente (futuros)</option>
-                <option value="realizado">Realizado / Concluído</option>
-                <option value="cancelado">Cancelado</option>
-              </select>
-            </div>
-            <div class="toolbar-group" style="padding-bottom: 2px;">
-              <button type="submit" class="btn btn-primary btn-sm">Filtrar</button>
-              <button type="button" id="btn-todos-limpar" class="btn btn-outline btn-sm">Limpar</button>
-            </div>
-          </form>
+            <button type="button" id="btn-todos-busca-avancada" class="btn btn-outline btn-sm todos-adv-btn">
+              Busca avançada
+            </button>
+          </div>
+
+          <div id="todos-active-filters" class="todos-active-filters hidden"></div>
 
           <div id="todos-count" style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 10px;"></div>
           <div id="todos-list"></div>
@@ -887,6 +869,50 @@
       <div style="display: flex; justify-content: flex-end; margin-top: 14px;">
         <button type="button" id="btn-close-fin-detalhe" class="btn btn-primary btn-sm">Fechar</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Modal de Busca Avançada (Todos os Agendamentos) -->
+  <div id="modal-todos-filtros" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 12px;">
+        <h2 class="section-title" style="font-family: Georgia, 'Times New Roman', serif; margin: 0;">
+          Busca avançada
+        </h2>
+        <button type="button" id="btn-close-todos-filtros" class="btn btn-outline btn-sm">Fechar</button>
+      </div>
+      <form id="form-filtro-todos">
+        <div class="form-grid">
+          <div class="field">
+            <label for="todos-data-inicio">De</label>
+            <input type="text" id="todos-data-inicio" inputmode="numeric" maxlength="10" placeholder="dd/mm/aaaa" autocomplete="off" />
+          </div>
+          <div class="field">
+            <label for="todos-data-fim">Até</label>
+            <input type="text" id="todos-data-fim" inputmode="numeric" maxlength="10" placeholder="dd/mm/aaaa" autocomplete="off" />
+          </div>
+        </div>
+        <div class="field">
+          <label for="todos-servico">Serviço</label>
+          <select id="todos-servico">
+            <option value="">Todos os serviços</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="todos-status">Status</label>
+          <select id="todos-status">
+            <option value="todos">Todos</option>
+            <option value="confirmado">Confirmado</option>
+            <option value="pendente">Pendente (futuros)</option>
+            <option value="realizado">Concluído</option>
+            <option value="cancelado">Cancelado</option>
+          </select>
+        </div>
+        <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px;">
+          <button type="button" id="btn-todos-limpar" class="btn btn-outline">Limpar</button>
+          <button type="submit" id="btn-todos-aplicar" class="btn btn-primary">Aplicar</button>
+        </div>
+      </form>
     </div>
   </div>
 

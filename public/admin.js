@@ -38,6 +38,12 @@ const state = {
   servicos: [],
   agendamentos: [],
   todosAgendamentos: [],
+  todosFiltros: {
+    dataInicioBR: "",
+    dataFimBR: "",
+    servicoId: "",
+    status: "todos",
+  },
   clientes: [],
   bloqueios: [],
   conversasPausadas: [],
@@ -2269,7 +2275,7 @@ async function loadConversas() {
 function populateTodosServiceFilter() {
   const sel = document.getElementById("todos-servico");
   if (!sel) return;
-  const current = sel.value;
+  const current = state.todosFiltros.servicoId || sel.value;
   sel.innerHTML = "";
   const optAll = document.createElement("option");
   optAll.value = "";
@@ -2284,24 +2290,116 @@ function populateTodosServiceFilter() {
   }
 }
 
+const TODOS_STATUS_LABELS = {
+  confirmado: "Confirmado",
+  pendente: "Pendente",
+  realizado: "Concluído",
+  cancelado: "Cancelado",
+};
+
+function syncTodosFilterModalInputs() {
+  document.getElementById("todos-data-inicio").value = state.todosFiltros.dataInicioBR || "";
+  document.getElementById("todos-data-fim").value = state.todosFiltros.dataFimBR || "";
+  populateTodosServiceFilter();
+  document.getElementById("todos-servico").value = state.todosFiltros.servicoId || "";
+  document.getElementById("todos-status").value = state.todosFiltros.status || "todos";
+}
+
+function renderTodosActiveFilterChips() {
+  const box = document.getElementById("todos-active-filters");
+  const btnAdv = document.getElementById("btn-todos-busca-avancada");
+  if (!box) return;
+  box.innerHTML = "";
+
+  const f = state.todosFiltros;
+  const chips = [];
+
+  if (f.dataInicioBR) {
+    chips.push({
+      label: `De: ${f.dataInicioBR}`,
+      onRemove: () => {
+        f.dataInicioBR = "";
+      },
+    });
+  }
+  if (f.dataFimBR) {
+    chips.push({
+      label: `Até: ${f.dataFimBR}`,
+      onRemove: () => {
+        f.dataFimBR = "";
+      },
+    });
+  }
+  if (f.servicoId) {
+    const srv = state.servicos.find((s) => String(s.id) === String(f.servicoId));
+    chips.push({
+      label: `Serviço: ${srv ? srv.nome : f.servicoId}`,
+      onRemove: () => {
+        f.servicoId = "";
+      },
+    });
+  }
+  if (f.status && f.status !== "todos") {
+    chips.push({
+      label: `Status: ${TODOS_STATUS_LABELS[f.status] || f.status}`,
+      onRemove: () => {
+        f.status = "todos";
+      },
+    });
+  }
+
+  if (btnAdv) {
+    btnAdv.textContent =
+      chips.length > 0 ? `Busca avançada (${chips.length})` : "Busca avançada";
+  }
+
+  if (chips.length === 0) {
+    box.classList.add("hidden");
+    return;
+  }
+
+  for (const ch of chips) {
+    const span = document.createElement("span");
+    span.className = "filter-chip";
+
+    const text = document.createElement("span");
+    text.textContent = ch.label;
+
+    const btnRem = document.createElement("button");
+    btnRem.type = "button";
+    btnRem.className = "filter-chip-remove";
+    btnRem.setAttribute("aria-label", `Remover filtro ${ch.label}`);
+    btnRem.textContent = "×";
+    btnRem.addEventListener("click", () => {
+      ch.onRemove();
+      syncTodosFilterModalInputs();
+      renderTodosActiveFilterChips();
+      loadTodosAgendamentos();
+    });
+
+    span.appendChild(text);
+    span.appendChild(btnRem);
+    box.appendChild(span);
+  }
+  box.classList.remove("hidden");
+}
+
 async function loadTodosAgendamentos() {
   const container = document.getElementById("todos-list");
   const countEl = document.getElementById("todos-count");
   if (!container) return;
 
+  renderTodosActiveFilterChips();
+
   try {
     const params = new URLSearchParams();
-    const diRaw = document.getElementById("todos-data-inicio").value.trim();
-    const dfRaw = document.getElementById("todos-data-fim").value.trim();
+    const diRaw = (state.todosFiltros.dataInicioBR || "").trim();
+    const dfRaw = (state.todosFiltros.dataFimBR || "").trim();
     const di = diRaw ? parseDateBRToYMD(diRaw) : null;
     const df = dfRaw ? parseDateBRToYMD(dfRaw) : null;
-    if ((diRaw && !di) || (dfRaw && !df)) {
-      showToast("Informe as datas do filtro no formato dd/mm/aaaa.", "error");
-      return;
-    }
     const cli = normalizePhoneSearchQuery(document.getElementById("todos-cliente").value);
-    const srv = document.getElementById("todos-servico").value;
-    const st = document.getElementById("todos-status").value;
+    const srv = state.todosFiltros.servicoId || "";
+    const st = state.todosFiltros.status || "todos";
 
     if (di) params.set("data_inicio", di);
     if (df) params.set("data_fim", df);
@@ -2346,18 +2444,57 @@ async function loadTodosAgendamentos() {
   }
 }
 
+const elModalTodosFiltros = document.getElementById("modal-todos-filtros");
+
+document.getElementById("btn-todos-busca-avancada").addEventListener("click", () => {
+  syncTodosFilterModalInputs();
+  elModalTodosFiltros.classList.remove("hidden");
+});
+
+document.getElementById("btn-close-todos-filtros").addEventListener("click", () => {
+  elModalTodosFiltros.classList.add("hidden");
+});
+
 document.getElementById("form-filtro-todos").addEventListener("submit", (e) => {
   e.preventDefault();
+  const diRaw = document.getElementById("todos-data-inicio").value.trim();
+  const dfRaw = document.getElementById("todos-data-fim").value.trim();
+  const di = diRaw ? parseDateBRToYMD(diRaw) : null;
+  const df = dfRaw ? parseDateBRToYMD(dfRaw) : null;
+  if ((diRaw && !di) || (dfRaw && !df)) {
+    showToast("Informe as datas do filtro no formato dd/mm/aaaa.", "error");
+    return;
+  }
+
+  state.todosFiltros = {
+    dataInicioBR: di ? formatDateBRFromYMD(di) : "",
+    dataFimBR: df ? formatDateBRFromYMD(df) : "",
+    servicoId: document.getElementById("todos-servico").value || "",
+    status: document.getElementById("todos-status").value || "todos",
+  };
+
+  elModalTodosFiltros.classList.add("hidden");
+  renderTodosActiveFilterChips();
   loadTodosAgendamentos();
 });
 
 document.getElementById("btn-todos-limpar").addEventListener("click", () => {
-  document.getElementById("todos-data-inicio").value = "";
-  document.getElementById("todos-data-fim").value = "";
-  document.getElementById("todos-cliente").value = "";
-  document.getElementById("todos-servico").value = "";
-  document.getElementById("todos-status").value = "todos";
+  state.todosFiltros = {
+    dataInicioBR: "",
+    dataFimBR: "",
+    servicoId: "",
+    status: "todos",
+  };
+  syncTodosFilterModalInputs();
+  elModalTodosFiltros.classList.add("hidden");
+  renderTodosActiveFilterChips();
   loadTodosAgendamentos();
+});
+
+let todosSearchTimer = null;
+document.getElementById("todos-cliente").addEventListener("input", () => {
+  clearTimeout(todosSearchTimer);
+  todosSearchTimer = setTimeout(() => loadTodosAgendamentos(), 180);
 });
 
 // ============================================================================

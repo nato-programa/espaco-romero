@@ -145,10 +145,7 @@ export class InMemoryRepository implements Repository {
     const nowMs = Date.parse(filtro.nowIso || new Date().toISOString());
     const startMs = filtro.dataInicioIso ? Date.parse(filtro.dataInicioIso) : null;
     const endMs = filtro.dataFimIso ? Date.parse(filtro.dataFimIso) : null;
-    const termo = (filtro.cliente ?? "").trim().toLowerCase();
-    const termoDigits = termo.replace(/\D+/g, "");
-    const variants =
-      termoDigits.length >= 8 ? new Set(phoneMatchVariants(termoDigits)) : null;
+    const termo = (filtro.cliente ?? "").trim();
 
     return all.filter((a) => {
       const iniMs = Date.parse(a.inicio);
@@ -167,15 +164,8 @@ export class InMemoryRepository implements Repository {
           return false;
         }
       }
-      if (termo) {
-        const matchNome = a.cliente_nome.toLowerCase().includes(termo);
-        const normTel = normalizePhone(a.cliente_telefone);
-        const matchTel =
-          termoDigits.length > 0 &&
-          (a.cliente_telefone.includes(termoDigits) ||
-            normTel.includes(termoDigits) ||
-            Boolean(variants && variants.has(normTel)));
-        if (!matchNome && !matchTel) return false;
+      if (termo && !matchesClientPrefixSearch(a.cliente_nome, a.cliente_telefone, termo)) {
+        return false;
       }
       return true;
     });

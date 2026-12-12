@@ -3780,3 +3780,109 @@ Deno.test("42. Financeiro: seletor Dia/Semana/Mês/Ano, seção 'Por serviço' c
     "Linha 2 do lançamento não pode repetir o nome do serviço entre parênteses junto ao cliente"
   );
 });
+
+Deno.test("43. Todos os agendamentos: busca ao digitar por prefixo/telefone, pop-up 'Busca avançada' e selos removíveis", async () => {
+  const repo = new InMemoryRepository();
+  const env = createTestEnv();
+
+  await repo.createAgendamento({
+    cliente_nome: "Adriana Bezerra",
+    cliente_telefone: "5514991636241",
+    servico_id: 3, // Blindagem
+    inicio: saoPauloLocalToIso("2026-12-15", "09:00"),
+    fim: saoPauloLocalToIso("2026-12-15", "10:30"),
+    origem: "site",
+  });
+  await repo.createAgendamento({
+    cliente_nome: "Áurea Mendes",
+    cliente_telefone: "5514991000002",
+    servico_id: 1, // Alongamento
+    inicio: saoPauloLocalToIso("2026-12-15", "11:00"),
+    fim: saoPauloLocalToIso("2026-12-15", "13:30"),
+    origem: "site",
+  });
+  await repo.createAgendamento({
+    cliente_nome: "Nathalia Lima",
+    cliente_telefone: "5514991000003",
+    servico_id: 7, // Manicure mão simples
+    inicio: saoPauloLocalToIso("2026-12-15", "14:00"),
+    fim: saoPauloLocalToIso("2026-12-15", "15:30"),
+    origem: "whatsapp",
+  });
+
+  const buscarTodos = async (cliente: string) => {
+    const res = await handleApiRequest(
+      new Request(
+        `https://espaco-romero.pages.dev/api/admin/agendamentos?cliente=${encodeURIComponent(cliente)}`,
+        { headers: { "X-Admin-Password": env.ADMIN_PASSWORD! } }
+      ),
+      { env, repo, nowMs: () => FIXED_NOW_MS }
+    );
+    assertEquals(res.status, 200);
+    const data = await res.json();
+    return (data.agendamentos as Array<{ cliente_nome: string }>).map((a) => a.cliente_nome);
+  };
+
+  // Prefixo ignorando maiúscula/minúscula e acento (não busca no meio do nome)
+  assertEquals(await buscarTodos("ADR"), ["Adriana Bezerra"]);
+  assertEquals(await buscarTodos("aur"), ["Áurea Mendes"]);
+  assertEquals(await buscarTodos("ALI"), [], "'ALI' não pode retornar Nathalia Lima");
+
+  // Dígitos do telefone ignorando formatação
+  assertEquals(await buscarTodos("(14) 99163-6241"), ["Adriana Bezerra"]);
+  assertEquals(await buscarTodos("991636241"), ["Adriana Bezerra"]);
+
+  // Verifica HTML e JS da aba Todos os agendamentos e modal Busca avançada
+  const readFileBytes = (Deno as unknown as { readFile(path: string): Promise<Uint8Array> }).readFile;
+  const adminHtml = new TextDecoder().decode(await readFileBytes("./public/admin.html"));
+  const adminJs = new TextDecoder().decode(await readFileBytes("./public/admin.js"));
+
+  const tabTodosStart = adminHtml.indexOf('id="tab-todos"');
+  const tabClientesStart = adminHtml.indexOf('id="tab-clientes"');
+  assert(tabTodosStart > 0 && tabClientesStart > tabTodosStart);
+  const tabTodosHtml = adminHtml.slice(tabTodosStart, tabClientesStart);
+
+  assert(
+    tabTodosHtml.includes('id="todos-cliente"') &&
+      tabTodosHtml.includes('id="btn-todos-busca-avancada"') &&
+      tabTodosHtml.includes("Busca avançada") &&
+      tabTodosHtml.includes('id="todos-active-filters"') &&
+      tabTodosHtml.includes('id="btn-todos-new-ag"') &&
+      tabTodosHtml.includes('id="todos-count"'),
+    "Topo de Todos os agendamentos deve ter busca, botão Busca avançada, selos ativos, + Novo agendamento e contagem"
+  );
+  assert(
+    !tabTodosHtml.includes('id="todos-data-inicio"') &&
+      !tabTodosHtml.includes('id="todos-data-fim"') &&
+      !tabTodosHtml.includes('id="todos-servico"') &&
+      !tabTodosHtml.includes('id="todos-status"') &&
+      !tabTodosHtml.includes(">Filtrar<"),
+    "Filtros avançados e botão Filtrar não devem ficar expostos na tela de Todos os agendamentos"
+  );
+
+  const modalFiltrosStart = adminHtml.indexOf('id="modal-todos-filtros"');
+  const modalSrvStart = adminHtml.indexOf('id="modal-servico"');
+  assert(modalFiltrosStart > 0 && modalSrvStart > modalFiltrosStart);
+  const modalFiltrosHtml = adminHtml.slice(modalFiltrosStart, modalSrvStart);
+
+  assert(
+    modalFiltrosHtml.includes('id="todos-data-inicio"') &&
+      modalFiltrosHtml.includes('id="todos-data-fim"') &&
+      modalFiltrosHtml.includes('id="todos-servico"') &&
+      modalFiltrosHtml.includes('id="todos-status"') &&
+      modalFiltrosHtml.includes('id="btn-todos-aplicar"') &&
+      modalFiltrosHtml.includes(">Aplicar<") &&
+      modalFiltrosHtml.includes('id="btn-todos-limpar"') &&
+      modalFiltrosHtml.includes(">Limpar<"),
+    "Pop-up Busca avançada deve conter De, Até, Serviço, Status, Aplicar e Limpar"
+  );
+
+  assert(
+    adminJs.includes('document.getElementById("todos-cliente").addEventListener("input"') &&
+      adminJs.includes("renderTodosActiveFilterChips") &&
+      adminJs.includes("`Serviço: ${srv ? srv.nome : f.servicoId}`") &&
+      adminJs.includes("`Status: ${TODOS_STATUS_LABELS[f.status] || f.status}`") &&
+      adminJs.includes("filter-chip-remove"),
+    "admin.js deve filtrar ao digitar em #todos-cliente e renderizar selos removíveis com ×"
+  );
+});

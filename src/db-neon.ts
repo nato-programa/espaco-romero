@@ -221,10 +221,7 @@ function filterAgendamentosList(
   const nowMs = Date.parse(filtro.nowIso || new Date().toISOString());
   const startMs = filtro.dataInicioIso ? Date.parse(filtro.dataInicioIso) : null;
   const endMs = filtro.dataFimIso ? Date.parse(filtro.dataFimIso) : null;
-  const clienteTermo = (filtro.cliente ?? "").trim().toLowerCase();
-  const clienteDigits = clienteTermo.replace(/\D+/g, "");
-  const clienteVariants =
-    clienteDigits.length >= 8 ? new Set(phoneMatchVariants(clienteDigits)) : null;
+  const clienteTermo = (filtro.cliente ?? "").trim();
 
   return lista.filter((a) => {
     const iniMs = Date.parse(a.inicio);
@@ -247,15 +244,8 @@ function filterAgendamentosList(
       }
     }
 
-    if (clienteTermo) {
-      const matchNome = a.cliente_nome.toLowerCase().includes(clienteTermo);
-      const normTel = normalizePhone(a.cliente_telefone);
-      const matchTel =
-        clienteDigits.length > 0 &&
-        (a.cliente_telefone.includes(clienteDigits) ||
-          normTel.includes(clienteDigits) ||
-          Boolean(clienteVariants && clienteVariants.has(normTel)));
-      if (!matchNome && !matchTel) return false;
+    if (clienteTermo && !matchesClientPrefixSearch(a.cliente_nome, a.cliente_telefone, clienteTermo)) {
+      return false;
     }
 
     return true;
