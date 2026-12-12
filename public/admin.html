@@ -415,39 +415,6 @@
             <button type="button" id="btn-fin-p-ano" class="fin-period-btn" data-fin-modo="ano">Ano</button>
           </div>
 
-          <form id="form-filtro-financeiro" class="fin-filter-bar">
-            <div class="field" style="margin-bottom: 0;">
-              <label for="fin-data-inicio">Período de</label>
-              <input
-                type="text"
-                id="fin-data-inicio"
-                inputmode="numeric"
-                maxlength="10"
-                placeholder="dd/mm/aaaa"
-                autocomplete="off"
-                required
-              />
-            </div>
-            <div class="field" style="margin-bottom: 0;">
-              <label for="fin-data-fim">Até</label>
-              <input
-                type="text"
-                id="fin-data-fim"
-                inputmode="numeric"
-                maxlength="10"
-                placeholder="dd/mm/aaaa"
-                autocomplete="off"
-                required
-              />
-            </div>
-            <div class="toolbar-group fin-filter-actions">
-              <button type="submit" class="btn btn-primary btn-sm">Filtrar</button>
-              <button type="button" id="btn-fin-mes-atual" class="btn btn-outline btn-sm">Mês atual</button>
-            </div>
-          </form>
-
-          <div id="fin-periodo-banner" class="fin-periodo-banner"></div>
-
           <div id="fin-resumo-cards" class="fin-trio-grid">
             <button type="button" id="fin-card-entrada" class="fin-trio-card entrada" data-grupo="entrada">
               <div class="fin-trio-top">
@@ -479,31 +446,20 @@
 
           <div id="fin-por-servico-section" class="fin-por-servico-box hidden">
             <div class="fin-por-servico-header">
-              <h3 class="fin-por-servico-title">Por serviço</h3>
+              <button type="button" id="btn-fin-ver-servico" class="fin-ver-srv-btn" aria-expanded="false">
+                <span>Ver por serviço</span>
+                <span id="fin-por-servico-toggle-label" class="fin-ver-srv-count"></span>
+                <span class="fin-ver-srv-chevron" aria-hidden="true">▾</span>
+              </button>
               <button type="button" id="btn-fin-limpar-servico" class="fin-clear-srv-btn hidden">
                 Mostrar todos
               </button>
             </div>
-            <div id="fin-por-servico-list" class="fin-por-servico-list"></div>
+            <div id="fin-por-servico-list" class="fin-por-servico-list hidden"></div>
           </div>
 
           <div id="fin-count" class="fin-count-line"></div>
           <div id="fin-list" class="fin-list-compact"></div>
-        </div>
-
-        <div id="fin-totals-bar" class="fin-totals-sticky">
-          <div class="fin-sticky-col">
-            <span class="fin-sticky-lbl">Receitas</span>
-            <strong id="fin-total-receitas" class="fin-sticky-val receita">R$ 0,00</strong>
-          </div>
-          <div class="fin-sticky-col">
-            <span class="fin-sticky-lbl">Despesas</span>
-            <strong id="fin-total-despesas" class="fin-sticky-val despesa">R$ 0,00</strong>
-          </div>
-          <div class="fin-sticky-col">
-            <span class="fin-sticky-lbl">Saldo</span>
-            <strong id="fin-saldo" class="fin-sticky-val saldo">R$ 0,00</strong>
-          </div>
         </div>
       </section>
 

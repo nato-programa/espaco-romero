@@ -271,8 +271,6 @@ function attachDateBRMask(inputEl) {
   "todos-data-inicio",
   "todos-data-fim",
   "bl-data",
-  "fin-data-inicio",
-  "fin-data-fim",
   "ag-data",
   "ag-rec-data-fim",
   "cli-edit-nascimento",
@@ -2940,23 +2938,11 @@ document.querySelectorAll("#fin-periodo-presets .fin-period-btn").forEach((btn) 
   btn.addEventListener("click", () => {
     const modo = btn.getAttribute("data-fin-modo") || "mes";
     setFinanceiroModoButtons(modo);
-    const b = getFinanceiroPeriodBoundsYMD(modo);
-    document.getElementById("fin-data-inicio").value = formatDateBRFromYMD(b.inicio);
-    document.getElementById("fin-data-fim").value = formatDateBRFromYMD(b.fim);
     state.finServicoFiltroKey = null;
     loadFinanceiro();
   });
 });
 
-function ensureFinanceiroDefaultPeriod() {
-  const elIni = document.getElementById("fin-data-inicio");
-  const elFim = document.getElementById("fin-data-fim");
-  if (!elIni.value || !elFim.value) {
-    const b = getFinanceiroPeriodBoundsYMD(state.finModoPeriodo || "mes");
-    elIni.value = formatDateBRFromYMD(b.inicio);
-    elFim.value = formatDateBRFromYMD(b.fim);
-  }
-}
 
 const FIN_FORMAS_PADRAO = [
   "Pix",
@@ -3120,6 +3106,7 @@ function renderFinanceiroPorServico(porServico) {
   const section = document.getElementById("fin-por-servico-section");
   const list = document.getElementById("fin-por-servico-list");
   const btnClear = document.getElementById("btn-fin-limpar-servico");
+  const toggleLabel = document.getElementById("fin-por-servico-toggle-label");
   if (!section || !list) return;
 
   list.innerHTML = "";
@@ -3132,6 +3119,9 @@ function renderFinanceiroPorServico(porServico) {
   section.classList.remove("hidden");
   if (btnClear) {
     btnClear.classList.toggle("hidden", !state.finServicoFiltroKey);
+  }
+  if (toggleLabel) {
+    toggleLabel.textContent = `${porServico.length} serviço(s)`;
   }
 
   for (const srv of porServico) {
@@ -3172,6 +3162,15 @@ function renderFinanceiroPorServico(porServico) {
   }
 }
 
+document.getElementById("btn-fin-ver-servico").addEventListener("click", () => {
+  const list = document.getElementById("fin-por-servico-list");
+  const btn = document.getElementById("btn-fin-ver-servico");
+  const abrir = list.classList.contains("hidden");
+  list.classList.toggle("hidden", !abrir);
+  btn.classList.toggle("open", abrir);
+  btn.setAttribute("aria-expanded", abrir ? "true" : "false");
+});
+
 document.getElementById("btn-fin-limpar-servico").addEventListener("click", () => {
   state.finServicoFiltroKey = null;
   renderFinanceiroPorServico(state.finPorServico);
@@ -3188,16 +3187,15 @@ function renderFinanceiroLancamentosList() {
     ? todos.filter((l) => getLancamentoServicoKey(l) === state.finServicoFiltroKey)
     : todos;
 
-  const di = document.getElementById("fin-data-inicio").value;
-  const df = document.getElementById("fin-data-fim").value;
+  const periodoLabel = state.finPeriodoLabel || "";
   if (state.finServicoFiltroKey) {
     const srvAtivo = (state.finPorServico || []).find((s) => {
       const k = s.servico_id ? `id:${s.servico_id}` : `nome:${s.servico_nome}`;
       return k === state.finServicoFiltroKey;
     });
-    countEl.textContent = `${filtrados.length} lançamento(s) de "${srvAtivo?.servico_nome || "serviço"}" entre ${di} e ${df}.`;
+    countEl.textContent = `${filtrados.length} lançamento(s) de "${srvAtivo?.servico_nome || "serviço"}".`;
   } else {
-    countEl.textContent = `${filtrados.length} lançamento(s) entre ${di} e ${df}.`;
+    countEl.textContent = `${filtrados.length} lançamento(s).`;
   }
 
   listEl.innerHTML = "";
@@ -3293,41 +3291,19 @@ function renderFinanceiroLancamentosList() {
 
 async function loadFinanceiro() {
   const listEl = document.getElementById("fin-list");
-  const bannerEl = document.getElementById("fin-periodo-banner");
   if (!listEl) return;
-  ensureFinanceiroDefaultPeriod();
 
-  const diInput = document.getElementById("fin-data-inicio");
-  const dfInput = document.getElementById("fin-data-fim");
-  const di = parseDateBRToYMD(diInput.value);
-  const df = parseDateBRToYMD(dfInput.value);
-
-  if (!di || !df) {
-    showToast("Informe o período no formato dd/mm/aaaa (ex: 01/12/2026).", "error");
-    return;
-  }
-
-  diInput.value = formatDateBRFromYMD(di);
-  dfInput.value = formatDateBRFromYMD(df);
+  // Única forma de escolher o período: seletor Dia / Semana / Mês / Ano
+  const modo = state.finModoPeriodo || "mes";
+  const bounds = getFinanceiroPeriodBoundsYMD(modo);
+  const di = bounds.inicio;
+  const df = bounds.fim;
 
   try {
     const params = new URLSearchParams({ data_inicio: di, data_fim: df });
     const data = await apiFetch(`/api/admin/financeiro?${params.toString()}`);
 
-    document.getElementById("fin-total-receitas").textContent = data.total_receitas_formatado;
-    document.getElementById("fin-total-despesas").textContent = data.total_despesas_formatado;
-    const saldoEl = document.getElementById("fin-saldo");
-    saldoEl.textContent = data.saldo_formatado;
-    saldoEl.classList.remove("positivo", "negativo");
-    if (data.saldo_centavos < 0) saldoEl.classList.add("negativo");
-    else if (data.saldo_centavos > 0) saldoEl.classList.add("positivo");
-
-    const inicioBr = formatDateBRFromYMD(data.data_inicio);
-    const fimBr = formatDateBRFromYMD(data.data_fim);
-    state.finPeriodoLabel = `Período: ${inicioBr} a ${fimBr}`;
-    if (bannerEl) {
-      bannerEl.textContent = state.finPeriodoLabel;
-    }
+    state.finPeriodoLabel = `Período: ${formatDateBRFromYMD(data.data_inicio)} a ${formatDateBRFromYMD(data.data_fim)}`;
 
     const itens = data.lancamentos || [];
     state.finLancamentos = itens;
@@ -3352,20 +3328,6 @@ async function loadFinanceiro() {
   }
 }
 
-document.getElementById("form-filtro-financeiro").addEventListener("submit", (e) => {
-  e.preventDefault();
-  setFinanceiroModoButtons("");
-  loadFinanceiro();
-});
-
-document.getElementById("btn-fin-mes-atual").addEventListener("click", () => {
-  setFinanceiroModoButtons("mes");
-  const b = getCurrentMonthBoundsYMD();
-  document.getElementById("fin-data-inicio").value = formatDateBRFromYMD(b.inicio);
-  document.getElementById("fin-data-fim").value = formatDateBRFromYMD(b.fim);
-  state.finServicoFiltroKey = null;
-  loadFinanceiro();
-});
 
 const elModalLanc = document.getElementById("modal-lancamento");
 

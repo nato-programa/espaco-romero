@@ -3346,10 +3346,14 @@ Deno.test("36. Financeiro no estilo Tua Agenda: datas dd/mm/aaaa, resumo por for
     "Período do Financeiro não deve usar input type='date' (evita mm/dd/aaaa em navegadores EN)"
   );
   assert(
-    finHtml.includes('id="fin-data-inicio"') &&
-      finHtml.includes('id="fin-data-fim"') &&
-      finHtml.includes('placeholder="dd/mm/aaaa"'),
-    "Inputs do período devem usar máscara dd/mm/aaaa"
+    !finHtml.includes('id="fin-data-inicio"') &&
+      !finHtml.includes('id="fin-data-fim"') &&
+      !finHtml.includes('id="btn-fin-mes-atual"') &&
+      !finHtml.includes('id="form-filtro-financeiro"') &&
+      !finHtml.includes('id="fin-periodo-banner"') &&
+      !finHtml.includes(">Filtrar<") &&
+      finHtml.includes('id="fin-periodo-presets"'),
+    "Financeiro deve ter só o seletor Dia/Semana/Mês/Ano (sem campos De/Até, Filtrar, Mês atual e faixa de período)"
   );
   assert(
     finHtml.includes('id="fin-resumo-cards"') &&
@@ -3359,7 +3363,13 @@ Deno.test("36. Financeiro no estilo Tua Agenda: datas dd/mm/aaaa, resumo por for
       !finHtml.includes('id="fin-resumo-formas"'),
     "Topo do Financeiro deve mostrar os 3 cards: Entrada, Aguardando e Saídas (e não mais um card por forma de pagamento)"
   );
-  assert(finHtml.includes('class="fin-totals-sticky"'), "Totais devem ficar na faixa compacta fixa");
+  assert(
+    !finHtml.includes('id="fin-totals-bar"') &&
+      !finHtml.includes("fin-totals-sticky") &&
+      !finHtml.includes('id="fin-saldo"') &&
+      !finHtml.includes('id="fin-total-receitas"'),
+    "Barra fixa Receitas/Despesas/Saldo deve ter sido removida (só Entrada/Aguardando/Saídas)"
+  );
   assert(
     adminJs.includes("renderFinanceiroTrioCards") &&
       adminJs.includes("openFinanceiroDetalheModal") &&
@@ -3370,10 +3380,9 @@ Deno.test("36. Financeiro no estilo Tua Agenda: datas dd/mm/aaaa, resumo por for
     "admin.js deve renderizar os 3 cards do resumo, pop-up detalhado, itens compactos com Editar/Excluir e datas dd/mm/aaaa"
   );
   assert(
-    stylesCss.includes(".fin-totals-sticky") &&
-      stylesCss.includes("position: sticky") &&
+    stylesCss.includes(".fin-trio-grid") &&
       stylesCss.includes("grid-template-columns: repeat(3, 1fr)"),
-    "CSS deve manter os 3 totais lado a lado e sempre visíveis com position: sticky"
+    "CSS deve manter os 3 cards Entrada/Aguardando/Saídas lado a lado"
   );
 });
 
@@ -3745,8 +3754,10 @@ Deno.test("42. Financeiro: seletor Dia/Semana/Mês/Ano, seção 'Por serviço' c
       adminHtml.includes('data-fin-modo="mes"') &&
       adminHtml.includes('data-fin-modo="ano"') &&
       adminHtml.includes('id="fin-por-servico-section"') &&
-      adminHtml.includes("Por serviço"),
-    "Financeiro deve conter seletor Dia/Semana/Mês/Ano e seção 'Por serviço'"
+      adminHtml.includes('id="btn-fin-ver-servico"') &&
+      adminHtml.includes("Ver por serviço") &&
+      adminHtml.includes('id="fin-por-servico-list" class="fin-por-servico-list hidden"'),
+    "Financeiro deve conter seletor Dia/Semana/Mês/Ano e 'Ver por serviço' fechado por padrão"
   );
 
   const fnTituloMatch = adminJs.match(/function getLancamentoTituloLimpo\(l\) \{[\s\S]*?\n\}/);
